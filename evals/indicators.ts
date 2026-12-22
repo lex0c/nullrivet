@@ -47,6 +47,15 @@ const inconsistency = (name: string, state: Consistency): Indicator => ({
 
 export const INDICATORS: readonly Indicator[] = [
   {
+    name: 'pass rate',
+    over: 'all cases',
+    higherIsBetter: true,
+    applies: () => true,
+    has: (line) => line.passed,
+    // A run that ended before its answer did not pass.
+    countsIncomplete: true,
+  },
+  {
     name: 'diagnostic accuracy',
     over: 'causality',
     higherIsBetter: true,
@@ -115,13 +124,26 @@ const ofCases = (indicator: Indicator, line: ResultLine): boolean =>
 const leftOut = (indicator: Indicator, line: ResultLine): boolean =>
   !indicator.countsIncomplete && incomplete(line) && !indicator.has(line);
 
-// The counts of an indicator per case, a case being a task: the runs that count and those with
-// what it counts.
+// The counts of an indicator per case, a case being a task, with its family: the runs that count
+// and those with what it counts. A case whose runs name two families has no one family to be
+// drawn with, and is an error.
 export const caseCountsOf = (indicator: Indicator, lines: readonly ResultLine[]): CaseCount[] => {
   const counts = new Map<string, CaseCount>();
   for (const line of lines) {
     if (!ofCases(indicator, line) || leftOut(indicator, line)) continue;
-    const count = counts.get(line.task) ?? { case: line.task, runs: 0, hits: 0 };
+    const family = line.family ?? undefined;
+    const known = counts.get(line.task);
+    if (known !== undefined && known.family !== family) {
+      throw new Error(
+        `the runs of ${line.task} name two families: ${known.family ?? 'none'} and ${family ?? 'none'}`,
+      );
+    }
+    const count = known ?? {
+      case: line.task,
+      ...(family === undefined ? {} : { family }),
+      runs: 0,
+      hits: 0,
+    };
     count.runs += 1;
     if (indicator.has(line)) count.hits += 1;
     counts.set(line.task, count);

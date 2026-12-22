@@ -56,6 +56,10 @@ export interface ResultLine {
   // a grading again, or else those it ran with; none for a task that is no case of the corpus, and
   // null for a line that does not record its case.
   tags: readonly string[] | null;
+  // The family of the case the run was graded as, read as its tags are: the incident the case is
+  // built on, whose cases the statistics draw together; null for a task that is no case of the
+  // corpus, and for a line that does not record its case's family.
+  family: string | null;
   // The split of the case the run is counted as, read as its tags are: a task that is no case of
   // the corpus is never held out, and counts as dev; null for a line that does not record its
   // case's split.
@@ -231,6 +235,19 @@ const tagsOf = (line: Record<string, unknown>): string[] | null => {
     throw new Error('has a case without a list of tags');
   }
   return fields.tags;
+};
+
+const familyOf = (line: Record<string, unknown>): string | null => {
+  const regrade = line.regrade as Record<string, unknown> | undefined;
+  const fields = (regrade !== undefined && 'case' in regrade ? regrade.case : line.case) as
+    | { family?: unknown }
+    | null
+    | undefined;
+  if (fields === undefined || fields === null || fields.family === undefined) return null;
+  if (typeof fields.family !== 'string' || fields.family.length === 0) {
+    throw new Error(`has a case whose family is not a name: ${JSON.stringify(fields.family)}`);
+  }
+  return fields.family;
 };
 
 const splitIn = (fields: unknown): Split | null | undefined => {
@@ -461,6 +478,7 @@ const record = (value: unknown, index: number): ResultLine => {
   let expectedClasses: FindingClass[] | null;
   let regrade: ResultLine['regrade'];
   let tags: ResultLine['tags'];
+  let family: ResultLine['family'];
   let split: ResultLine['split'];
   let consistency: ResultLine['consistency'];
   let toolUse: ResultLine['toolUse'];
@@ -486,6 +504,7 @@ const record = (value: unknown, index: number): ResultLine => {
     expectedClasses = expectedClassesOf(line.expectedClasses);
     regrade = regradeOf(line);
     tags = tagsOf(line);
+    family = familyOf(line);
     split = splitOf(line);
     consistency = consistencyOf(line.consistency);
     toolUse = toolUseOf(line.toolUse);
@@ -522,6 +541,7 @@ const record = (value: unknown, index: number): ResultLine => {
     expectedClasses,
     regrade,
     tags,
+    family,
     split,
     consistency,
     toolUse,

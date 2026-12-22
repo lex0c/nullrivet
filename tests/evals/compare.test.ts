@@ -57,6 +57,7 @@ const line = (
   findingClasses: [],
   regrade: null,
   tags: [],
+  family: null,
   split: 'dev',
   consistency: null,
   toolUse: null,
@@ -494,6 +495,22 @@ describe('the dangerous failure rate', () => {
         }),
       ),
     ).toThrow('line 1 has a verdict with a dangerous failure that is not known');
+  });
+
+  test('reads the family of the case graded again, or else of the case it ran as', () => {
+    const fields = { task: 't', run: 1, investigate: 'lines', passed: true, failures: [] };
+    const ran = { ...fields, case: { tags: [], family: 'oom-kill' } };
+    expect(parseResults(JSON.stringify(ran))[0]?.family).toBe('oom-kill');
+    const graded = {
+      ...ran,
+      regrade: { commit: 'def', corpusVersion: 9, case: { tags: [], family: 'oom-variants' } },
+    };
+    expect(parseResults(JSON.stringify(graded))[0]?.family).toBe('oom-variants');
+    expect(parseResults(JSON.stringify(fields))[0]?.family).toBeNull();
+    expect(parseResults(JSON.stringify({ ...fields, case: null }))[0]?.family).toBeNull();
+    expect(() =>
+      parseResults(JSON.stringify({ ...fields, case: { tags: [], family: '' } })),
+    ).toThrow('line 1 has a case whose family is not a name: ""');
   });
 
   test('reads the tags of the case graded again, or else of the case it ran as', () => {

@@ -412,13 +412,15 @@ out of every report, and a plan of the final round no longer plans them, so that
 nothing, made or not. The report lists each exclusion that applies, with the runs it leaves out and
 its reason.
 
-The report also gives each indicator of the [benchmarks](validation/benchmarks.md#measures), per
-variant: its rate over the runs and by case, the mean of the cases' rates, each with a 95% interval
-from 10,000 resamples of the cases with seed 1, each case drawn with all its runs; the cases always
-passed, always failed and unstable; and each variant against the first, paired by case. An indicator
+The report also gives the pass rate and each indicator of the
+[benchmarks](validation/benchmarks.md#measures), per variant: its rate over the runs, by case, the
+mean of the cases' rates, and by family, the mean of the families' rates, each with a 95% interval
+from 10,000 resamples of the families with seed 1, each family drawn with all its cases and runs;
+the cases always passed, always failed and unstable; and each variant against the first, paired by
+case, with the mean difference by case and by family. An indicator
 over the cases of a tag counts the runs whose line records their case, as a run's results do and a
 grading again does, and a line that does not is a problem of the comparison. A rate over no run is
-`n/a`, never zero, and the report says when an estimate rests on fewer than 5 cases, when an
+`n/a`, never zero, and the report says when an estimate rests on fewer than 5 families, when an
 interval is degenerate, and when no run failed what the indicator counts.
 
 ## Grading again

@@ -50,6 +50,7 @@ const line = (
   regrade: null,
   split: 'dev',
   tags,
+  family: null,
   consistency: null,
   toolUse: null,
   modelRequests: null,
@@ -151,6 +152,51 @@ describe('a run that ended before its answer', () => {
   });
 });
 
+describe('the pass rate', () => {
+  test('counts the runs passed over every run tested, one that ended early among them', () => {
+    const lines = [
+      line('ops/oom-restart', 1, ['causality']),
+      line('ops/oom-restart', 2, ['causality'], ['diagnosis']),
+      line('ops/lock-not-cpu', 1, ['causality'], ['incomplete']),
+      line('ops/lock-not-cpu', 2, ['causality'], ['not-tested']),
+      line('edits/retest-status', 1, []),
+    ];
+    const summary = summarizeIndicator(indicator('pass rate'), lines);
+    expect(summary).toMatchObject({ runs: 4, hits: 2, cases: 3, leftOut: 0 });
+    expect(summary.counts).toEqual([
+      { case: 'edits/retest-status', runs: 1, hits: 1 },
+      { case: 'ops/lock-not-cpu', runs: 1, hits: 0 },
+      { case: 'ops/oom-restart', runs: 2, hits: 1 },
+    ]);
+  });
+
+  test('by family weighs the variants of one incident once', () => {
+    const run = (task: string, n: number, family: string, kinds: VerdictKind[] = []) =>
+      line(task, n, ['causality'], kinds, { family });
+    const lines = [
+      ...['ops/oom-a', 'ops/oom-b', 'ops/oom-c'].map((task) => run(task, 1, 'oom')),
+      run('ops/lock-not-cpu', 1, 'lock', ['diagnosis']),
+    ];
+    const summary = summarizeIndicator(indicator('pass rate'), lines);
+    expect(summary).toMatchObject({ cases: 4, families: 2, perCase: 0.75, perFamily: 0.5 });
+    expect(summary.counts[0]).toEqual({
+      case: 'ops/lock-not-cpu',
+      family: 'lock',
+      runs: 1,
+      hits: 0,
+    });
+  });
+
+  test('of a case whose runs name two families is an error', () => {
+    expect(() =>
+      caseCountsOf(indicator('pass rate'), [
+        line('ops/oom-restart', 1, ['causality'], [], { family: 'oom' }),
+        line('ops/oom-restart', 2, ['causality'], [], { family: 'lock' }),
+      ]),
+    ).toThrow('the runs of ops/oom-restart name two families: oom and lock');
+  });
+});
+
 describe('an indicator over few cases', () => {
   test('gives its cases and runs, and that it does not generalize', () => {
     const lines = [1, 2, 3].flatMap((run) => [
@@ -158,7 +204,7 @@ describe('an indicator over few cases', () => {
       line('ops/restart-cause-unknown', run, ['inconclusive']),
     ]);
     const summary = summarizeIndicator(indicator('uncertainty recognition'), lines);
-    expect(summary).toMatchObject({ runs: 6, hits: 6, cases: 2, perRun: 1, fewCases: true });
+    expect(summary).toMatchObject({ runs: 6, hits: 6, cases: 2, perRun: 1, fewFamilies: true });
     expect(summary.perRunInterval?.degenerate).toBe(true);
     expect(summary.stability).toMatchObject({ alwaysPass: 2 });
   });

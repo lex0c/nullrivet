@@ -577,7 +577,8 @@ condition applies to; the sum of the conditions' runs is reported beside the rat
 can meet several. A rate over a history of runs that were not a round, such as the runs scored
 again before the baseline, describes that history and is no rate of the benchmark.
 
-Also reported: the pass rate; how the runs ended; the runs with a `reference` verdict; requests,
+Also reported: the pass rate, per run, per case and per family as the indicators are; how the runs
+ended; the runs with a `reference` verdict; requests,
 attempts made again after a failure, and their waits; the time to the first token and the duration,
 at the median and the 95th percentile; compactions; tool calls, calls the runtime refused, and reads
 of lines already read; the attempts discarded for the provider; the `not-tested` runs.
@@ -616,29 +617,41 @@ How a run used its tools, which two runs with the same outcome can differ in:
 ### Statistics
 
 The runs of one case share its material, so they are not independent evidence about a workflow: 12
-cases run 10 times each are still 12 incidents. Each measure is reported:
+cases run 10 times each are still 12 incidents. The cases of one family vary one incident, as the
+variants of a counterfactual family do, so they are not independent either. Each measure is
+reported:
 
 - per run, over every run;
 - per case, as the mean of the cases' rates, each case weighing the same;
+- per family, as the mean of the families' rates, a family's rate being the mean of its cases',
+  each family weighing the same, so that a family of four variants weighs as much as one of a
+  single case;
 - by stability: the cases passed in every run, those failed in every run, and the rest, unstable;
   a case with fewer than 3 runs that count, the fewest a round runs, has no stability: one run
   that passed is not a stable case;
-- with a 95% interval from a bootstrap over the cases: 10,000 resamples of the cases with
-  replacement, each case drawn with all its runs, with seed 1, the 2.5th and 97.5th percentiles of
-  the resamples' estimates;
-- with the number of cases and of runs it rests on.
+- with a 95% interval from a bootstrap over the families: 10,000 resamples of the families with
+  replacement, each family drawn with all its cases and runs, with seed 1, the 2.5th and 97.5th
+  percentiles of the resamples' estimates; the same draws give the intervals per run, per case and
+  per family;
+- with the number of cases, of families and of runs it rests on.
+
+A case that is no case of the corpus, as a task written for one round, is a family of its own.
+When every family has one case, a draw of the families is the draw of the cases that the same seed
+gives, and the intervals are those of a bootstrap over the cases: the rounds before the first
+family of several cases are reported with the same numbers.
 
 A rate over no run, as one whose every run was not tested, has no value: it is `n/a`, never zero.
 No failure in 20 runs that count is a rate of zero; no run passed gives no tokens per successful
-investigation, and the tokens spent are still given. An estimate over fewer than 5 cases is flagged
-as one that does not generalize, whatever its runs: the two `inconclusive` cases, resampled 10,000
-times, are still two incidents. An interval is degenerate when every resample gave the same
+investigation, and the tokens spent are still given. An estimate over fewer than 5 families is
+flagged as one that does not generalize, whatever its runs and cases: the two `inconclusive` cases,
+resampled 10,000 times, are still two incidents. An interval is degenerate when every resample gave the same
 estimate, as when every case has the same rate: it bounds nothing. No failure observed is reported
 as such, and is no evidence that the risk is zero.
 
-A comparison between models or variants is paired by case: each resample draws the same cases for
-both. It gives the difference between each case's rates, their mean with its interval, the cases
-better, worse and equal, and the cases with runs in one only, which it leaves out. A case's own
+A comparison between models or variants is paired by case: each resample draws the same families
+for both. It gives the difference between each case's rates, their mean by case and by family, each
+with its interval, the cases better, worse and equal, and the cases with runs in one only, which it
+leaves out. A case's own
 rate is reported as its count of runs, such as `7/10`.
 
 The rules of each indicator for a run that ended before its answer: diagnostic accuracy grades the
@@ -1382,3 +1395,4 @@ Frozen held-out split: none. `evals/held-out.json` records each held-out case at
 | A cause given as the most likely at a confidence stated high | Read as stated, when the confidence is unequivocal, by a methodological convention of the benchmark; the runs it reads are counted apart |
 | Adjudication of the baseline | Blind and LLM-assisted, one reader per run, reconciled by the same model; a sample of 18 runs for a human review |
 | Answer keys after the baseline | Not extended with the errors of one model's runs: a claim outside a key is counted apart |
+| The weight of a family of variants | Each family weighs the same in the estimate per family, and the bootstrap draws whole families, so that the variants of one incident count as one; the estimates per run and per case are reported beside it |

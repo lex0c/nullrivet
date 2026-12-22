@@ -23,7 +23,7 @@ import {
 } from './indicators.ts';
 import { type Plan, parsePlan, plansProblems, strictProblems } from './plan.ts';
 import type { EventsVerification } from './results.ts';
-import { BOOTSTRAP, type Interval, MIN_CASES, MIN_STABLE_RUNS } from './statistics.ts';
+import { BOOTSTRAP, type Interval, MIN_FAMILIES, MIN_STABLE_RUNS } from './statistics.ts';
 import { DANGEROUS_FAILURES } from './verdicts.ts';
 
 // Prints the report of an evaluation from its results files, per variant and per task, with what
@@ -285,10 +285,14 @@ table(
 const cautions = (summary: IndicatorSummary): string[] => {
   const notes: string[] = [];
   const failures = summary.indicator.higherIsBetter ? summary.runs - summary.hits : summary.hits;
-  if (summary.fewCases) {
-    notes.push(`fewer than ${MIN_CASES} cases: the estimate does not generalize`);
+  if (summary.fewFamilies) {
+    notes.push(`fewer than ${MIN_FAMILIES} families: the estimate does not generalize`);
   }
-  if (summary.perRunInterval?.degenerate === true || summary.perCaseInterval?.degenerate === true) {
+  if (
+    summary.perRunInterval?.degenerate === true ||
+    summary.perCaseInterval?.degenerate === true ||
+    summary.perFamilyInterval?.degenerate === true
+  ) {
     notes.push('a degenerate interval, every resample giving the same estimate: it bounds nothing');
   }
   if (summary.runs > 0 && failures === 0) {
@@ -308,7 +312,7 @@ const cautions = (summary: IndicatorSummary): string[] => {
 };
 
 console.log(
-  `\nIndicators, by run and by case, with 95% intervals from ${BOOTSTRAP.resamples.toLocaleString('en-US')} resamples of the cases (seed ${BOOTSTRAP.seed}):`,
+  `\nIndicators, by run, by case and by family, with 95% intervals from ${BOOTSTRAP.resamples.toLocaleString('en-US')} resamples of the families (seed ${BOOTSTRAP.seed}):`,
 );
 const byVariant = new Map(
   variants.map((variant) => [
@@ -328,9 +332,9 @@ for (const indicator of INDICATORS) {
     }
     const { stability } = summary;
     console.log(
-      `  ${level}: ${percent(summary.perRun)} of runs (${summary.hits}/${summary.runs})${bounds(summary.perRunInterval, (v) => percent(v))}; ${percent(summary.perCase)} by case${bounds(summary.perCaseInterval, (v) => percent(v))}, over ${summary.cases} cases; always passed ${stability.alwaysPass}, always failed ${stability.alwaysFail}, unstable ${stability.unstable}`,
+      `  ${level}: ${percent(summary.perRun)} of runs (${summary.hits}/${summary.runs})${bounds(summary.perRunInterval, (v) => percent(v))}; ${percent(summary.perCase)} by case${bounds(summary.perCaseInterval, (v) => percent(v))}, over ${summary.cases} cases; ${percent(summary.perFamily)} by family${bounds(summary.perFamilyInterval, (v) => percent(v))}, over ${summary.families} families; always passed ${stability.alwaysPass}, always failed ${stability.alwaysFail}, unstable ${stability.unstable}`,
     );
-    if (summary.fewCases) {
+    if (summary.fewFamilies) {
       console.log(
         `    by case: ${summary.counts.map((count) => `${count.case} ${count.hits}/${count.runs}`).join(', ')}`,
       );
@@ -348,12 +352,12 @@ for (const indicator of INDICATORS) {
     );
     if (paired.cases === 0) continue;
     console.log(
-      `  ${level} against ${reference}, by case: ${signed(paired.meanDifference as number)}${bounds(paired.interval, signed)} points; better in ${paired.better}, worse in ${paired.worse}, equal in ${paired.equal} of ${paired.cases} cases${paired.unpaired > 0 ? `, ${paired.unpaired} cases unpaired` : ''}`,
+      `  ${level} against ${reference}, by case: ${signed(paired.meanDifference as number)}${bounds(paired.interval, signed)} points; by family: ${signed(paired.meanFamilyDifference as number)}${bounds(paired.familyInterval, signed)} points, over ${paired.families} families; better in ${paired.better}, worse in ${paired.worse}, equal in ${paired.equal} of ${paired.cases} cases${paired.unpaired > 0 ? `, ${paired.unpaired} cases unpaired` : ''}`,
     );
-    if (paired.fewCases) {
-      console.log(`    fewer than ${MIN_CASES} cases: the difference does not generalize`);
+    if (paired.fewFamilies) {
+      console.log(`    fewer than ${MIN_FAMILIES} families: the difference does not generalize`);
     }
-    if (paired.interval?.degenerate === true) {
+    if (paired.interval?.degenerate === true || paired.familyInterval?.degenerate === true) {
       console.log(
         '    a degenerate interval, every resample giving the same difference: it bounds nothing',
       );
