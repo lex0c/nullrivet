@@ -81,6 +81,8 @@ if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) {
   console.error(`--repeat needs an integer from 1 to ${MAX_REPEAT}, got '${values.repeat}'`);
   process.exit(2);
 }
+// The lines the results hold before this invocation, which a plan not written yet cannot plan.
+let heldLines = 0;
 // A results file that cannot be written is found before any run spends tokens. Each line is
 // appended after the file's last one, so a last line without its newline would be joined to the
 // next: a whole line gets its newline, and a line cut short is an error, as what it held is lost.
@@ -105,6 +107,7 @@ if (values.results !== undefined) {
     }
   }
   if (text.length > 0 && !text.endsWith('\n')) appendFileSync(values.results, '\n');
+  heldLines = text.split('\n').filter((line) => line.trim().length > 0).length;
 }
 if (values.resume === true && values.results === undefined) {
   console.error('--resume needs --results, whose runs it leaves out');
@@ -569,6 +572,7 @@ if (values.plan !== undefined) {
     existsSync(values.plan) ? readFileSync(values.plan, 'utf8') : undefined,
     plan,
     values.resume === true,
+    heldLines,
   );
   if ('error' in action) {
     console.error(`--plan ${action.error}`);

@@ -178,14 +178,24 @@ export const planProblems = (plan: Plan, lines: readonly ResultLine[]): string[]
   return problems;
 };
 
-// What an evaluation does with the plan file it names: write its plan when there is none, go on
-// when the plan written is its own and it resumes, or stop, with the reason.
+// What an evaluation does with the plan file it names, given the lines its results already hold:
+// write its plan when there is none, go on when the plan written is its own and it resumes, or
+// stop, with the reason. A plan is written before the first run of its evaluation, and a strict
+// report refuses a run recorded before it: one written for results that already hold lines would
+// leave the runs still to make with no result.
 export const planAction = (
   written: string | undefined,
   plan: Plan,
   resuming: boolean,
+  held: number,
 ): { write: boolean } | { error: string } => {
-  if (written === undefined) return { write: true };
+  if (written === undefined) {
+    return held === 0
+      ? { write: true }
+      : {
+          error: `names no plan written, and the results already hold ${held} line(s), recorded before any plan written now: give the plan their evaluation wrote, or results without lines`,
+        };
+  }
   if (!resuming) {
     return {
       error:

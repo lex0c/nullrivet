@@ -130,21 +130,31 @@ describe('a plan', () => {
 });
 
 describe('the plan file of an evaluation', () => {
-  test('is written when there is none', () => {
-    expect(planAction(undefined, PLAN, false)).toEqual({ write: true });
+  test('is written when there is none, for results without lines', () => {
+    expect(planAction(undefined, PLAN, false, 0)).toEqual({ write: true });
+    expect(planAction(undefined, PLAN, true, 0)).toEqual({ write: true });
+  });
+
+  test('is not written for results that already hold lines, resumed or not', () => {
+    // The plan was lost, or another file named: one written now would be later than the runs
+    // recorded, which a strict report refuses after the runs left are made.
+    const error =
+      'names no plan written, and the results already hold 3 line(s), recorded before any plan written now: give the plan their evaluation wrote, or results without lines';
+    expect(planAction(undefined, PLAN, true, 3)).toEqual({ error });
+    expect(planAction(undefined, PLAN, false, 3)).toEqual({ error });
   });
 
   test('already written is that of an evaluation resumed, and must be this one', () => {
     const written = JSON.stringify({ ...PLAN, at: '2026-12-20T00:00:00.000Z' });
-    expect(planAction(written, PLAN, true)).toEqual({ write: false });
-    expect(planAction(written, PLAN, false)).toEqual({
+    expect(planAction(written, PLAN, true, 3)).toEqual({ write: false });
+    expect(planAction(written, PLAN, false, 3)).toEqual({
       error:
         'names a plan already written: resume its evaluation with --resume, or give another file',
     });
-    expect(planAction(written, { ...PLAN, runs: PLAN.runs.slice(2) }, true)).toEqual({
+    expect(planAction(written, { ...PLAN, runs: PLAN.runs.slice(2) }, true, 3)).toEqual({
       error: 'holds another evaluation than this one: its runs differ',
     });
-    expect(planAction('not json', PLAN, true)).toEqual({
+    expect(planAction('not json', PLAN, true, 3)).toEqual({
       error: 'cannot be read: the plan is not JSON',
     });
   });

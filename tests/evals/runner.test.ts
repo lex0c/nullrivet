@@ -167,6 +167,20 @@ describe('an evaluation of the runner', () => {
     expect(lines('eval.jsonl').map((line) => line.run)).toEqual([1]);
     expect(existsSync(join(tree, 'eval.plan.json'))).toBe(true);
 
+    // A plan written now would be later than the run recorded, which a strict report refuses: the
+    // runner makes no run.
+    const replaced = await run('evals/run.ts', [
+      ...RUNNER.slice(0, -1),
+      'replacement.plan.json',
+      '--resume',
+    ]);
+    expect(replaced.stderr).toContain(
+      '--plan names no plan written, and the results already hold 1 line(s), recorded before any plan written now',
+    );
+    expect(replaced.code).toBe(2);
+    expect(starts).toBe(2);
+    expect(existsSync(join(tree, 'replacement.plan.json'))).toBe(false);
+
     const resumed = await run('evals/run.ts', [...RUNNER, '--resume']);
     expect(resumed.stderr).toBe('');
     expect(resumed.stdout).toContain('2 run(s), 1 already recorded');
