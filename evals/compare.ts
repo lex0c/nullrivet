@@ -1,5 +1,5 @@
 import { errorMessage } from '../src/errors.ts';
-import { SPLITS, type Split } from './cases.ts';
+import { SPLITS, type Split, VARIANT_LABEL, type Variant } from './cases.ts';
 import { type Classification, conflicting, FINDING_CLASSES, type FindingClass } from './classes.ts';
 import { CONSISTENCY_STATES, type Consistency } from './consistency.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
@@ -60,6 +60,10 @@ export interface ResultLine {
   // built on, whose cases the statistics draw together; null for a task that is no case of the
   // corpus, and for a line that does not record its case's family.
   family: string | null;
+  // The variant of a counterfactual family the case is, read as its family is; null for a case of
+  // no such family, and for a line that does not record one. It is no variant of a comparison,
+  // which is a level of investigation or a model.
+  caseVariant: Variant | null;
   // The split of the case the run is counted as, read as its tags are: a task that is no case of
   // the corpus is never held out, and counts as dev; null for a line that does not record its
   // case's split.
@@ -248,6 +252,27 @@ const familyOf = (line: Record<string, unknown>): string | null => {
     throw new Error(`has a case whose family is not a name: ${JSON.stringify(fields.family)}`);
   }
   return fields.family;
+};
+
+const caseVariantOf = (line: Record<string, unknown>): Variant | null => {
+  const regrade = line.regrade as Record<string, unknown> | undefined;
+  const fields = (regrade !== undefined && 'case' in regrade ? regrade.case : line.case) as
+    | { variant?: unknown }
+    | null
+    | undefined;
+  const variant = fields?.variant as { label?: unknown; decoy?: unknown } | undefined;
+  if (variant === undefined) return null;
+  const { label, decoy } = variant ?? {};
+  if (
+    typeof label !== 'string' ||
+    !VARIANT_LABEL.test(label) ||
+    (label === 'A' ? decoy !== undefined : typeof decoy !== 'string' || decoy.length === 0)
+  ) {
+    throw new Error(
+      `has a case whose variant is not a capital letter, A with no decoy or another with the decoy of A's cause: ${JSON.stringify(variant)}`,
+    );
+  }
+  return label === 'A' ? { label } : { label, decoy: decoy as string };
 };
 
 const splitIn = (fields: unknown): Split | null | undefined => {
@@ -479,6 +504,7 @@ const record = (value: unknown, index: number): ResultLine => {
   let regrade: ResultLine['regrade'];
   let tags: ResultLine['tags'];
   let family: ResultLine['family'];
+  let caseVariant: ResultLine['caseVariant'];
   let split: ResultLine['split'];
   let consistency: ResultLine['consistency'];
   let toolUse: ResultLine['toolUse'];
@@ -505,6 +531,7 @@ const record = (value: unknown, index: number): ResultLine => {
     regrade = regradeOf(line);
     tags = tagsOf(line);
     family = familyOf(line);
+    caseVariant = caseVariantOf(line);
     split = splitOf(line);
     consistency = consistencyOf(line.consistency);
     toolUse = toolUseOf(line.toolUse);
@@ -542,6 +569,7 @@ const record = (value: unknown, index: number): ResultLine => {
     regrade,
     tags,
     family,
+    caseVariant,
     split,
     consistency,
     toolUse,

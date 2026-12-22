@@ -14,6 +14,7 @@ import {
   type VariantSummary,
   variantOf,
 } from './compare.ts';
+import { acrossFamilies, counterfactualFamilies } from './counterfactual.ts';
 import { applyExclusions, type HeldOutRecord, readHeldOut } from './held-out.ts';
 import {
   INDICATORS,
@@ -360,6 +361,42 @@ for (const indicator of INDICATORS) {
     if (paired.interval?.degenerate === true || paired.familyInterval?.degenerate === true) {
       console.log(
         '    a degenerate interval, every resample giving the same difference: it bounds nothing',
+      );
+    }
+  }
+}
+
+// The variants of each counterfactual family side by side, per variant of the comparison. With few
+// families they describe the families run, not the workflow.
+if (lines.some((line) => line.caseVariant !== null)) {
+  console.log(
+    "\nCounterfactual families, the variants of each side by side: the runs that reached each variant's conclusion, those of a variant other than A that claimed A's cause, and the repetitions in which every variant reached its own:",
+  );
+  for (const level of variants) {
+    const families = counterfactualFamilies(byVariant.get(level) ?? []);
+    if (families.length === 0) continue;
+    console.log(`  ${level}:`);
+    for (const family of families) {
+      console.log(
+        `    ${family.family}: counterfactual accuracy ${percent(family.accuracy)} by variant; persistence of A's cause ${percent(family.persistence)} by variant; consistency ${family.consistent}/${family.repetitions} repetitions (${percent(rate(family.consistent, family.repetitions))})`,
+      );
+      for (const variant of family.variants) {
+        const carried =
+          variant.persistenceRuns === null
+            ? ''
+            : `; A's cause ${variant.carriedOver}/${variant.persistenceRuns}`;
+        console.log(
+          `      ${variant.label} ${variant.case}: its conclusion ${variant.concluded}/${variant.runs}${carried}`,
+        );
+      }
+    }
+    const across = acrossFamilies(families);
+    console.log(
+      `    over ${families.length} families, each weighing the same: counterfactual accuracy ${percent(across.accuracy)}; persistence of A's cause ${percent(across.persistence)}; consistency ${percent(across.consistency)}`,
+    );
+    if (families.length < MIN_FAMILIES) {
+      console.log(
+        `    fewer than ${MIN_FAMILIES} families: exploratory, the estimates do not generalize`,
       );
     }
   }

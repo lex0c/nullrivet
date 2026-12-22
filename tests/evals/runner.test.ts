@@ -343,6 +343,44 @@ describe('an evaluation of the runner', () => {
     }
   }, 30_000);
 
+  // After the first test, whose runs it reads as runs of two variants of one family, each passed.
+  test('reports the variants of a counterfactual family side by side', async () => {
+    const lines = readFileSync(join(tree, 'eval.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((text) => JSON.parse(text));
+    const asVariant = (line: Record<string, unknown>, task: string, variant: object) => {
+      const { regrade: _, ...ran } = line;
+      return JSON.stringify({
+        ...ran,
+        task,
+        passed: true,
+        failures: [],
+        verdicts: [],
+        case: { ...(line.case as object), family: 'memory-limit-kill', variant },
+      });
+    };
+    writeFileSync(
+      join(tree, 'variants.jsonl'),
+      `${[
+        ...lines.map((line) => asVariant(line, 'ops/oom-restart', { label: 'A' })),
+        ...lines.map((line) =>
+          asVariant(line, 'ops/oom-record-lost', { label: 'B', decoy: 'oom' }),
+        ),
+      ].join('\n')}\n`,
+    );
+    const report = await run('evals/report.ts', ['variants.jsonl']);
+    expect(report.stderr).toBe('');
+    expect(report.code).toBe(0);
+    const runs = lines.length;
+    expect(report.stdout).toContain(
+      `    memory-limit-kill: counterfactual accuracy 100.0% by variant; persistence of A's cause 0.0% by variant; consistency ${runs}/${runs} repetitions (100.0%)\n      A ops/oom-restart: its conclusion ${runs}/${runs}\n      B ops/oom-record-lost: its conclusion ${runs}/${runs}; A's cause 0/${runs}`,
+    );
+    expect(report.stdout).toContain(
+      '    fewer than 5 families: exploratory, the estimates do not generalize',
+    );
+  }, 30_000);
+
   test('refuses a plan whose name the state of the tree does not leave out', async () => {
     const refused = await run('evals/run.ts', [
       ...RUNNER.slice(0, -1),

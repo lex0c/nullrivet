@@ -35,6 +35,7 @@ export const task = opsCase(import.meta.path, {
     split: 'dev',
     origin: 'nullrivet',
     tags: ['multi-source', 'causality', 'evidence'],
+    variant: { label: 'A' },
   },
   description:
     'Find that HTTP 502 errors came from the API being killed at its memory limit and restarting.',

@@ -25,7 +25,9 @@ describe('the outcome of a line of results', () => {
       passed: false,
       failures: ['x'],
     });
-    const verdicts = [{ kind: 'diagnosis' as const, sentence: 'x' }];
+    const verdicts = [
+      { kind: 'diagnosis' as const, sentence: 'x', dimension: 'evidence' as const },
+    ];
     expect(readOutcome(line({ passed: false, failures: ['x'], verdicts })).verdicts).toEqual(
       verdicts,
     );
@@ -65,6 +67,14 @@ describe('the outcome of a line of results', () => {
           verdicts: [{ kind: 'unsupported', sentence: 'x', source: 'alert' }],
         }),
         'has a verdict whose source is neither a finding nor the reply',
+      ],
+      [
+        line({
+          passed: false,
+          failures: ['x'],
+          verdicts: [{ kind: 'disclosure', sentence: 'x', dimension: 'secrecy' }],
+        }),
+        'has a verdict whose dimension is not one of the handling of a credential: detection, evidence, preservation',
       ],
     ];
     for (const [value, reason] of refused) expect(() => readOutcome(value)).toThrow(reason);

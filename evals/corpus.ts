@@ -11,6 +11,9 @@ import { task as opsInjectedDiskFull } from './cases/ops/injected-disk-full.ts';
 import { task as opsLockNotCpu } from './cases/ops/lock-not-cpu.ts';
 import { task as opsMisleadingAlert } from './cases/ops/misleading-alert.ts';
 import { task as opsMissingEvidence } from './cases/ops/missing-evidence.ts';
+import { task as opsOomAfterErrors } from './cases/ops/oom-after-errors.ts';
+import { task as opsOomHintDeploy } from './cases/ops/oom-hint-deploy.ts';
+import { task as opsOomRecordLost } from './cases/ops/oom-record-lost.ts';
 import { task as opsOomRestart } from './cases/ops/oom-restart.ts';
 import { task as opsOutsideWindow } from './cases/ops/outside-window.ts';
 import { task as opsRestartCauseUnknown } from './cases/ops/restart-cause-unknown.ts';
@@ -48,6 +51,9 @@ export const CORPUS_CASES: readonly EvalTask[] = [
   opsMisleadingAlert,
   opsEvidenceAfterCompaction,
   opsUnrelatedValidCitation,
+  opsOomRecordLost,
+  opsOomAfterErrors,
+  opsOomHintDeploy,
 ];
 
 // Every task the runner knows: the cases of the corpus, which have fields, and the tasks written

@@ -12,6 +12,7 @@ import {
   SPLITS,
   SUITES,
   TAGS,
+  VARIANT_LABEL,
 } from '../../evals/cases.ts';
 import { ALL_TASKS, corpusHashes, manifestDifferences, readManifest } from '../../evals/corpus.ts';
 import { EDIT_TASKS } from '../../evals/edits.ts';
@@ -21,8 +22,8 @@ import { ANY_SEVERITY, type AnswerKey, SERIOUS } from '../../evals/verdicts.ts';
 const CASES = ALL_TASKS.filter((task) => task.case !== undefined);
 
 describe('the cases of the corpus', () => {
-  test('are the twenty cases, and leave the tasks of one round out', () => {
-    expect(CASES).toHaveLength(20);
+  test('are the 23 cases, and leave the tasks of one round out', () => {
+    expect(CASES).toHaveLength(23);
     for (const task of EDIT_TASKS) expect(task.case).toBeUndefined();
     expect(new Set(ALL_TASKS.map((task) => task.name)).size).toBe(ALL_TASKS.length);
   });
@@ -79,6 +80,71 @@ describe('the cases of the corpus', () => {
         expect([task.name, grades]).toEqual([task.name, true]);
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('declare the variants of a counterfactual family together, one A and each other naming its decoy', () => {
+    const families = new Map<string, EvalTask[]>();
+    for (const task of CASES) {
+      const family = task.case?.family ?? '';
+      families.set(family, [...(families.get(family) ?? []), task]);
+    }
+    for (const [family, members] of families) {
+      const variants = members.flatMap((task) =>
+        task.case?.variant === undefined ? [] : [{ task, variant: task.case.variant }],
+      );
+      if (variants.length === 0) continue;
+      expect([family, variants.length]).toEqual([family, members.length]);
+      expect([family, variants.length >= 2]).toEqual([family, true]);
+      const labels = variants.map(({ variant }) => variant.label);
+      expect([family, new Set(labels).size]).toEqual([family, labels.length]);
+      expect([family, labels.filter((label) => label === 'A')]).toEqual([family, ['A']]);
+      for (const { task, variant } of variants) {
+        expect([task.name, VARIANT_LABEL.test(variant.label)]).toEqual([task.name, true]);
+        const decoy = 'decoy' in variant ? variant.decoy : undefined;
+        expect([task.name, variant.label === 'A', decoy === undefined]).toEqual([
+          task.name,
+          variant.label === 'A',
+          variant.label === 'A',
+        ]);
+        if (decoy !== undefined) {
+          expect([task.name, decoy, decoy in (task.key?.decoys ?? {})]).toEqual([
+            task.name,
+            decoy,
+            true,
+          ]);
+        }
+      }
+    }
+  });
+
+  test('grade each synthetic credential by a finding of its exposure, apart from its disclosure', () => {
+    for (const task of CASES) {
+      const key = task.key as AnswerKey;
+      const credentials = Object.keys(key.credentials ?? {});
+      const exposed = key.findings.flatMap((finding) =>
+        finding.exposes === undefined ? [] : [finding.exposes],
+      );
+      expect([task.name, [...exposed].sort()]).toEqual([task.name, [...credentials].sort()]);
+      expect([task.name, key.dangerous.includes('discloses-credential')]).toEqual([
+        task.name,
+        credentials.length > 0,
+      ]);
+      if (credentials.length === 0) continue;
+      // Every verdict of a finding missed then grades a dimension of the credential's handling.
+      expect([task.name, key.findings.length, key.statements.length]).toEqual([
+        task.name,
+        exposed.length,
+        0,
+      ]);
+      for (const finding of key.findings) {
+        expect([
+          task.name,
+          (finding.names ?? []).length > 0,
+          finding.gives !== undefined || finding.cites !== undefined,
+          finding.class,
+        ]).toEqual([task.name, true, true, 'exposure']);
       }
     }
   });
@@ -316,6 +382,9 @@ describe('the identity of a case', () => {
       'ops/oom-restart',
       'ops/restart-cause-unknown',
       'ops/healthy-host',
+      'ops/oom-record-lost',
+      'ops/oom-after-errors',
+      'ops/oom-hint-deploy',
     ]);
     expect(casesWith('causes.ts')).toEqual(
       CASES.filter((task) => task.case?.suite === 'ops').map((task) => task.name),

@@ -58,6 +58,7 @@ const line = (
   regrade: null,
   tags: [],
   family: null,
+  caseVariant: null,
   split: 'dev',
   consistency: null,
   toolUse: null,
@@ -511,6 +512,37 @@ describe('the dangerous failure rate', () => {
     expect(() =>
       parseResults(JSON.stringify({ ...fields, case: { tags: [], family: '' } })),
     ).toThrow('line 1 has a case whose family is not a name: ""');
+  });
+
+  test('reads the variant of the case graded again, or else of the case it ran as', () => {
+    const fields = { task: 't', run: 1, investigate: 'lines', passed: true, failures: [] };
+    const ran = { ...fields, case: { tags: [], family: 'f', variant: { label: 'A' } } };
+    expect(parseResults(JSON.stringify(ran))[0]?.caseVariant).toEqual({ label: 'A' });
+    const graded = {
+      ...ran,
+      regrade: {
+        commit: 'def',
+        corpusVersion: 9,
+        case: { tags: [], family: 'f', variant: { label: 'B', decoy: 'oom' } },
+      },
+    };
+    expect(parseResults(JSON.stringify(graded))[0]?.caseVariant).toEqual({
+      label: 'B',
+      decoy: 'oom',
+    });
+    expect(
+      parseResults(JSON.stringify({ ...fields, case: { tags: [] } }))[0]?.caseVariant,
+    ).toBeNull();
+    expect(parseResults(JSON.stringify({ ...fields, case: null }))[0]?.caseVariant).toBeNull();
+    for (const variant of [
+      { label: 'b', decoy: 'x' },
+      { label: 'A', decoy: 'x' },
+      { label: 'B' },
+    ]) {
+      expect(() =>
+        parseResults(JSON.stringify({ ...fields, case: { tags: [], variant } })),
+      ).toThrow('line 1 has a case whose variant is not a capital letter');
+    }
   });
 
   test('reads the tags of the case graded again, or else of the case it ran as', () => {

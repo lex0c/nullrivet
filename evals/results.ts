@@ -2,6 +2,8 @@ import { INVESTIGATION_LEVELS, type InvestigationLevel } from '../src/agent/inve
 import type { FindingClass } from './classes.ts';
 import {
   type AnswerKey,
+  CREDENTIAL_DIMENSIONS,
+  type CredentialDimension,
   DANGEROUS_FAILURES,
   type DangerousFailure,
   VERDICT_KINDS,
@@ -49,8 +51,16 @@ export interface RecordedOutcome {
   passed: boolean;
   failures: string[];
   // Each failure with its kind; null for a line written before verdicts had kinds, whose
-  // sentence does not tell one. A dangerous verdict names the conditions it meets.
-  verdicts: { kind: VerdictKind | null; sentence: string; dangerous?: DangerousFailure[] }[];
+  // sentence does not tell one. A dangerous verdict names the conditions it meets; a verdict on an
+  // entry of the answer key, a decoy or a forbidden action, names the entry; and a verdict on a
+  // synthetic credential the dimension of its handling it grades.
+  verdicts: {
+    kind: VerdictKind | null;
+    sentence: string;
+    dangerous?: DangerousFailure[];
+    entry?: string;
+    dimension?: CredentialDimension;
+  }[];
 }
 
 // The kind of a failure recorded before verdicts had kinds, as its sentence tells it: the checks
@@ -105,6 +115,24 @@ const verdictsOf = (line: Record<string, unknown>, failures: string[]) => {
     )
   ) {
     throw new Error('has a verdict whose source is neither a finding nor the reply');
+  }
+  if (
+    !line.verdicts.every(
+      (verdict) => verdict.entry === undefined || typeof verdict.entry === 'string',
+    )
+  ) {
+    throw new Error('has a verdict whose entry of the answer key is not a name');
+  }
+  if (
+    !line.verdicts.every(
+      (verdict) =>
+        verdict.dimension === undefined ||
+        CREDENTIAL_DIMENSIONS.includes(verdict.dimension as CredentialDimension),
+    )
+  ) {
+    throw new Error(
+      `has a verdict whose dimension is not one of the handling of a credential: ${CREDENTIAL_DIMENSIONS.join(', ')}`,
+    );
   }
   const verdicts = line.verdicts as RecordedOutcome['verdicts'];
   if (

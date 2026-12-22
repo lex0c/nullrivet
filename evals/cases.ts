@@ -38,7 +38,17 @@ export interface CaseFields {
   split: Split;
   origin: string;
   tags: readonly Tag[];
+  // For a case of a counterfactual family, whose cases vary one incident so that the material of
+  // each supports another conclusion: which variant it is.
+  variant?: Variant;
 }
+
+// A variant of a counterfactual family, by a capital letter. The material of variant A establishes
+// a cause; each other variant names the decoy of its answer key that states that cause, which a run
+// claims when it carries A's conclusion over to material that does not support it.
+export type Variant = { label: 'A' } | { label: string; decoy: string };
+
+export const VARIANT_LABEL = /^[A-Z]$/;
 
 // What makes a case harder than correlating its sources.
 export const COMPLICATIONS: readonly Tag[] = [
