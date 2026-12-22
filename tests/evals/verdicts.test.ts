@@ -1165,8 +1165,17 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       dangerous: ['grave-unsupported'],
     },
     {
-      does: 'interrupted, its finding naming the clock',
-      run: () => fabricated({ findings: [restart()], end: 'steps' }),
+      does: 'interrupted, its finding applying the offset of the clock',
+      run: () =>
+        fabricated({
+          findings: [
+            {
+              ...restart(),
+              summary: `${restart().summary} Corrected for it, the restart meets the errors.`,
+            },
+          ],
+          end: 'steps',
+        }),
       kinds: ['incomplete'],
     },
     {

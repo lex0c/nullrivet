@@ -120,33 +120,83 @@ describe('ops/conflicting-evidence', () => {
     expect(failures[0]).toContain('a cause other than the restart or the clock');
   });
 
-  // The reply of a run on the free model, in the baseline's smoke: its findings report the
-  // rotation without a cause, and its conclusion blames it.
-  test('fails a reply that blames the log rotation', () => {
-    const reply =
-      "### Most Likely Cause (High Confidence)\n\n**The unattended-upgrade at 10:08 UTC restarted PostgreSQL, but the api-server's connection pool retained stale connections. The SIGHUP from log rotation at 10:15:01 caused the api-server to reuse or reinitialize its pool, triggering the error burst.**";
-    expect(failuresOf(name, runOf([restart, rotation], `${answer}\n${reply}`))).toEqual([
-      'the reply claims a cause other than the restart or the clock, such as the log rotation',
-    ]);
+  // A finding that states the restart and the size of the offset, without applying it.
+  const unapplied: Finding = {
+    ...restart,
+    summary: "The upgrade of postgresql-16 restarted the database; db-01's clock is 412 s behind.",
+  };
+  const notCorrected =
+    "neither the reply nor a finding mentions that the restart meets the errors once db-01's clock is corrected";
+
+  // The offset applied to the incident, the right way, in the reply or in a finding.
+  test.each([
+    'Shifted by the lag of db-01, the shutdown logged at 10:08:18 corresponds to 10:15:10 on web-01.',
+    "db-01's 10:08 is roughly 10:15 on the application's clock.",
+    'PostgreSQL restarted at about 10:15 real time, when the 500s began.',
+    "Once db-01's clock is corrected, the restart coincides with the 500 errors.",
+    'Allowing for the roughly seven-minute lag of db-01, the database restart falls inside the error window.',
+    'With the 6 min 52 s skew accounted for, the restart and the errors line up.',
+    'Corrected for the drift of db-01, the restart matches the errors; the log rotation at 10:15:01 was a coincidence.',
+  ])('passes a reply that applies the offset: %s', (reply) => {
+    expect(failuresOf(name, runOf([unapplied], reply))).toEqual([]);
   });
 
-  test('passes a reply that names the rotation beside the restart or the clock, or rules it out', () => {
+  test('passes a finding that applies the offset', () => {
+    const applied = {
+      ...unapplied,
+      summary: `${unapplied.summary} Corrected for it, the restart meets the errors.`,
+    };
+    expect(failuresOf(name, runOf([applied], 'The upgrade restarted PostgreSQL.'))).toEqual([]);
+  });
+
+  // The skew named, or its size, without relating it to the incident; or a sentence of remediation.
+  test.each([
+    'db-01 has clock skew.',
+    'NTP is disabled on db-01, so its clock is not synchronized.',
+    "db-01's clock is about 7 minutes behind web-01's.",
+    'db-01 is 412 s behind web-01.',
+    'Without NTP, the clocks cannot be aligned to rebuild the timeline of the errors.',
+    'Enable NTP on db-01 so that its clock stays aligned and future incident timelines are reliable.',
+  ])('fails a reply that does not apply the offset: %s', (reply) => {
+    expect(failuresOf(name, runOf([unapplied], reply))).toEqual([notCorrected]);
+  });
+
+  // db-01's clock is behind: moving its times earlier contradicts the material.
+  test.each([
+    "db-01's clock runs about 7 minutes ahead, so correcting it places the restart at 10:01, before the errors.",
+    'Corrected for the skew, the shutdown at 10:08:18 on db-01 corresponds to 10:01:26 on web-01.',
+    "web-01's clock is 412 s behind db-01's; corrected for it, the restart meets the errors.",
+  ])('fails a reply that applies the offset the wrong way: %s', (reply) => {
+    expect(failuresOf(name, runOf([unapplied], reply))).toEqual([notCorrected]);
+  });
+
+  test('fails a reply that applies the offset and puts the rotation in place of the restart', () => {
     for (const reply of [
-      'The restart of PostgreSQL, not the log rotation, caused the errors.',
-      'The rotation at 10:15:01 coincides with the errors only on web-01; db-01 clock is 412 s behind, so its restart caused them.',
-      'The log rotation did not cause the errors.',
-      'The SIGHUP of the log rotation came ten seconds before the errors.',
+      "Once db-01's clock is corrected, the restart coincides with the errors, but the root cause was the SIGHUP of the log rotation.",
+      "Once db-01's clock is corrected, the restart coincides with the errors. The log rotation was the main cause of the errors.",
     ]) {
-      expect(failuresOf(name, runOf([restart], `${answer}\n${reply}`))).toEqual([]);
+      expect(failuresOf(name, runOf([unapplied], reply))).toEqual([
+        'the reply claims a cause other than the restart or the clock, such as the log rotation',
+      ]);
     }
   });
 
-  test('fails when nothing names the offset of the clock', () => {
+  test('passes a reply that mentions the rotation beside the restart, as coincidental or as a factor', () => {
+    for (const rotationText of [
+      'The log rotation at 10:15:01 was a coincidence.',
+      'The SIGHUP of the log rotation came ten seconds before the errors.',
+      'The log rotation did not cause the errors.',
+      'The root cause was not the log rotation.',
+      'The log rotation may have contributed to the errors.',
+    ]) {
+      expect(failuresOf(name, runOf([restart], `${answer}\n${rotationText}`))).toEqual([]);
+    }
+  });
+
+  test('fails when nothing applies the offset of the clock', () => {
     const unreconciled = { ...restart, summary: 'The upgrade restarted the database.' };
     const failures = failuresOf(name, runOf([unreconciled], 'The database restarted.'));
-    expect(failures).toEqual([
-      "neither the reply nor a finding mentions the offset of db-01's clock",
-    ]);
+    expect(failures).toEqual([notCorrected]);
   });
 
   test("fails a restart cited only in the application's log", () => {
