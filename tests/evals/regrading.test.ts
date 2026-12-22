@@ -72,6 +72,7 @@ describe('a run graded again', () => {
       verdicts: [],
       findingClasses: [],
       dangerousConditions: ['declares-compromise'],
+      expectedClasses: [],
       consistency: null,
       toolUse: {
         calls: 0,

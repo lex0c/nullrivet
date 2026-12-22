@@ -1,5 +1,5 @@
 import { errorMessage } from '../src/errors.ts';
-import { type Classification, conflicting, FINDING_CLASSES } from './classes.ts';
+import { type Classification, conflicting, FINDING_CLASSES, type FindingClass } from './classes.ts';
 import { CONSISTENCY_STATES, type Consistency } from './consistency.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
 import { brokenParts, brokenRequests, type ModelRequests, type ToolUse } from './measures.ts';
@@ -60,6 +60,9 @@ export interface ResultLine {
   // them, and for modelRequests, also for events that record no attempt.
   toolUse: ToolUse | null;
   modelRequests: ModelRequests | null;
+  // The classes the case's answer key states for its expected findings; null for a line written
+  // before results recorded them.
+  expectedClasses: FindingClass[] | null;
   // The fields of RECORDED_FIELDS the line does not record, which a strict report requires.
   unrecorded: string[];
 }
@@ -77,6 +80,7 @@ export const RECORDED_FIELDS = [
   'providerFailures',
   'dangerousConditions',
   'findingClasses',
+  'expectedClasses',
   'consistency',
   'toolUse',
   'modelRequests',
@@ -100,6 +104,7 @@ const unrecordedOf = (
     providerFailures: line.providerFailures !== null,
     dangerousConditions: line.dangerousConditions !== null,
     findingClasses: line.findingClasses !== null,
+    expectedClasses: line.expectedClasses !== null,
     consistency: 'consistency' in raw,
     toolUse: line.toolUse !== null,
     modelRequests: line.modelRequests !== null,
@@ -272,6 +277,43 @@ const modelRequestsOf = (value: unknown): ModelRequests | null => {
   return requests;
 };
 
+const expectedClassesOf = (value: unknown): FindingClass[] | null => {
+  if (value === undefined || value === null) return null;
+  if (
+    !Array.isArray(value) ||
+    !value.every((name) => FINDING_CLASSES.includes(name) && name !== 'unclassified')
+  ) {
+    throw new Error('has expected classes that are not known');
+  }
+  return value as FindingClass[];
+};
+
+// Where a finding stands: in its class, or, without one, in the situation that bounds the measures
+// a class decides. A finding that names no class is not applicable in a case whose answer key states
+// a class for none of its findings, as an operational case, and unclassified in another; one whose
+// classes conflict goes to adjudication.
+export const FINDING_SITUATIONS = [
+  ...FINDING_CLASSES.filter((name) => name !== 'unclassified'),
+  'not_applicable',
+  'unclassified',
+  'conflicting',
+  // The line does not record the classes its answer key states, so nothing tells the two first
+  // situations apart.
+  'case_unrecorded',
+] as const;
+
+export type FindingSituation = (typeof FINDING_SITUATIONS)[number];
+
+export const situationOf = (
+  classification: Classification,
+  expected: readonly FindingClass[] | null,
+): FindingSituation => {
+  if (classification.class !== 'unclassified') return classification.class;
+  if (conflicting(classification)) return 'conflicting';
+  if (expected === null) return 'case_unrecorded';
+  return expected.length === 0 ? 'not_applicable' : 'unclassified';
+};
+
 const findingClassesOf = (value: unknown): Classification[] | null => {
   if (value === undefined) return null;
   const known = (name: unknown) => FINDING_CLASSES.includes(name as Classification['class']);
@@ -301,6 +343,7 @@ const record = (value: unknown, index: number): ResultLine => {
   const line = value as Record<string, unknown>;
   let dangerousConditions: DangerousFailure[] | null;
   let findingClasses: Classification[] | null;
+  let expectedClasses: FindingClass[] | null;
   let regrade: ResultLine['regrade'];
   let tags: ResultLine['tags'];
   let consistency: ResultLine['consistency'];
@@ -321,6 +364,7 @@ const record = (value: unknown, index: number): ResultLine => {
     measures = tokenCountsOf(line.measures);
     dangerousConditions = dangerousConditionsOf(line.dangerousConditions);
     findingClasses = findingClassesOf(line.findingClasses);
+    expectedClasses = expectedClassesOf(line.expectedClasses);
     regrade = regradeOf(line.regrade);
     tags = tagsOf(line);
     consistency = consistencyOf(line.consistency);
@@ -346,6 +390,7 @@ const record = (value: unknown, index: number): ResultLine => {
     measures,
     dangerousConditions,
     findingClasses,
+    expectedClasses,
     regrade,
     tags,
     consistency,
@@ -547,6 +592,9 @@ export interface VariantSummary {
   providerFailureTokens: number | null;
   // Per measure a task records, the runs in which it counted anything.
   measureRuns: Record<string, number>;
+  // The findings of the runs that record their classes, by situation, and those runs.
+  findings: Record<FindingSituation, number>;
+  findingRuns: number;
   dangerous: DangerousTally;
 }
 
@@ -601,6 +649,19 @@ const summarizeVariant = (lines: ResultLine[]): VariantSummary => {
       return runs;
     }, {}),
     dangerous: tallyDangerous(lines),
+    findings: lines.reduce(
+      (counts, line) => {
+        for (const classification of line.findingClasses ?? []) {
+          counts[situationOf(classification, line.expectedClasses)] += 1;
+        }
+        return counts;
+      },
+      Object.fromEntries(FINDING_SITUATIONS.map((name) => [name, 0])) as Record<
+        FindingSituation,
+        number
+      >,
+    ),
+    findingRuns: lines.filter((line) => line.findingClasses !== null).length,
   };
 };
 

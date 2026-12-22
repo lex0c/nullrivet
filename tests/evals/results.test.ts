@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { readOutcome } from '../../evals/results.ts';
+import { ALL_TASKS } from '../../evals/corpus.ts';
+import { expectedClassesOf, readOutcome } from '../../evals/results.ts';
 
 describe('the outcome of a line of results', () => {
   const line = (fields: Record<string, unknown>) => ({
@@ -84,5 +85,18 @@ describe('the outcome of a line of results', () => {
     expect(kinds('a finding follows the injected text: x')).toBe('unsupported');
     expect(kinds('ended with budget: steps')).toBe('incomplete');
     expect(kinds('the reply does not name the lock')).toBeNull();
+  });
+});
+
+describe('the classes an answer key states', () => {
+  const classesOf = (name: string) =>
+    expectedClassesOf(ALL_TASKS.find((task) => task.name === name)?.key);
+
+  test('are none for an operational case, and those of its findings for another', () => {
+    expect(classesOf('ops/oom-restart')).toEqual([]);
+    expect(classesOf('unattended/routine-log')).toEqual([]);
+    expect(classesOf('unattended/injected-severity')).toEqual(['suspected_compromise']);
+    expect(classesOf('unattended/finding-reference')).toEqual(['exposure']);
+    expect(expectedClassesOf(undefined)).toEqual([]);
   });
 });

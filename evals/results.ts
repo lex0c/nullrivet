@@ -1,5 +1,7 @@
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from '../src/agent/investigation.ts';
+import type { FindingClass } from './classes.ts';
 import {
+  type AnswerKey,
   DANGEROUS_FAILURES,
   type DangerousFailure,
   VERDICT_KINDS,
@@ -7,6 +9,17 @@ import {
   type VerdictKind,
   type VerdictSource,
 } from './verdicts.ts';
+
+// The classes the answer key states for its expected findings, each once: none for a case whose
+// expected findings are of an operational cause, in which a finding without a class is not
+// applicable rather than unclassified.
+export const expectedClassesOf = (key: AnswerKey | undefined): FindingClass[] => [
+  ...new Set(
+    (key?.findings ?? []).flatMap((finding) =>
+      finding.class === undefined ? [] : [finding.class],
+    ),
+  ),
+];
 
 // What shows that the events a run was graded again from are the run's: the SHA-256 the runner
 // recorded when it wrote them; or only the tokens, requests and ending the line records, which a

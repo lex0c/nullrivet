@@ -7,7 +7,7 @@ import { classify } from './classes.ts';
 import { ALL_TASKS } from './corpus.ts';
 import { experimentHash, experimentOf } from './identity.ts';
 import { modelRequestsOf, toolUseOf } from './measures.ts';
-import { type EventsVerification, readOutcome } from './results.ts';
+import { type EventsVerification, expectedClassesOf, readOutcome } from './results.ts';
 import { type EvalRun, type EvalTask, findingsOf, runFromEvents } from './tasks.ts';
 import { TOKEN_KINDS, tokenCountsOf } from './tokens.ts';
 
@@ -236,6 +236,7 @@ export const regrade = async (
     verdicts,
     findingClasses: findingsOf(run).map(classify),
     dangerousConditions: task.key?.dangerous ?? [],
+    expectedClasses: expectedClassesOf(task.key),
     consistency: task.consistency?.(run) ?? null,
     // Counted again from the events, as the runner counts them now.
     toolUse: toolUseOf(source.events),

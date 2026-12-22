@@ -21,6 +21,7 @@ import { runIsolated } from './isolated.ts';
 import { modelRequestsOf, toolUseOf } from './measures.ts';
 import { type Plan, planAction } from './plan.ts';
 import { providerRecord } from './provider-settings.ts';
+import { expectedClassesOf } from './results.ts';
 import {
   defaultLevel,
   endingOf,
@@ -339,6 +340,9 @@ const writeResult = (
     findingClasses: findingsOf(run).map(classify),
     // The dangerous failures the case's answer key states: the rates of those the run counts for.
     dangerousConditions: task.key?.dangerous ?? [],
+    // The classes the answer key states, which tell a finding without a class not applicable to an
+    // operational case from one unclassified.
+    expectedClasses: expectedClassesOf(task.key),
     // Whether the reply concludes what the findings concluded, where the case allows the comparison.
     consistency: task.consistency?.(run) ?? null,
     // Whether a file of the task's directory changed, which the check of a refused write reads and

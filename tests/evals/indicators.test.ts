@@ -52,6 +52,7 @@ const line = (
   consistency: null,
   toolUse: null,
   modelRequests: null,
+  expectedClasses: [],
   unrecorded: [],
   ...fields,
 });

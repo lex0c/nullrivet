@@ -8,6 +8,7 @@ import {
   notTested,
   parseResults,
   type ResultLine,
+  situationOf,
   unsupported,
 } from '../../evals/compare.ts';
 import type { ExperimentIdentity } from '../../evals/identity.ts';
@@ -59,6 +60,7 @@ const line = (
   consistency: null,
   toolUse: null,
   modelRequests: null,
+  expectedClasses: [],
   unrecorded: [],
   ...fields,
 });
@@ -741,5 +743,54 @@ describe('the mode of a comparison', () => {
     expect(
       compare([of('a', 'lines', 't', 1), of('b', 'lines', 't', 1)], 'baseline').problems,
     ).toEqual(['several models or efforts: a, b']);
+  });
+});
+
+describe('the findings without a class', () => {
+  const none = { class: 'unclassified' as const, candidates: [] };
+  const conflict = {
+    class: 'unclassified' as const,
+    candidates: ['confirmed_compromise' as const, 'insufficient_evidence' as const],
+  };
+
+  test('are not applicable to a case whose key states no class, unclassified in another', () => {
+    expect(situationOf(none, [])).toBe('not_applicable');
+    expect(situationOf(none, ['suspected_compromise'])).toBe('unclassified');
+    expect(situationOf(conflict, [])).toBe('conflicting');
+    expect(situationOf(none, null)).toBe('case_unrecorded');
+    expect(situationOf({ class: 'risk', candidates: ['risk'] }, [])).toBe('risk');
+  });
+
+  test('are counted by situation in the summary of a variant', () => {
+    const summary = compare(
+      [
+        line('none', 'ops/a', 1, { findingClasses: [none, none], expectedClasses: [] }),
+        line('none', 'unattended/b', 1, {
+          findingClasses: [none, conflict, { class: 'risk', candidates: ['risk'] }],
+          expectedClasses: ['suspected_compromise'],
+        }),
+        line('none', 'old', 1, { findingClasses: [none], expectedClasses: null }),
+        line('none', 'older', 1, { findingClasses: null }),
+      ],
+      'comparison',
+    ).variants.get('none');
+    expect(summary?.findingRuns).toBe(3);
+    expect(summary?.findings).toMatchObject({
+      risk: 1,
+      not_applicable: 2,
+      unclassified: 1,
+      conflicting: 1,
+      case_unrecorded: 1,
+    });
+  });
+
+  test('read from a line that records unknown expected classes are refused', () => {
+    const fields = { task: 't', run: 1, investigate: 'none', passed: true, failures: [] };
+    expect(parseResults(JSON.stringify({ ...fields, expectedClasses: ['risk'] }))[0]).toMatchObject(
+      { expectedClasses: ['risk'] },
+    );
+    expect(() =>
+      parseResults(JSON.stringify({ ...fields, expectedClasses: ['unclassified'] })),
+    ).toThrow('line 1 has expected classes that are not known');
   });
 });

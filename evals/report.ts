@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
 import {
   compare,
+  FINDING_SITUATIONS,
   modelOf,
   parseResults,
   type Ratio,
@@ -115,6 +116,10 @@ const share = ({ part, whole, rate: value }: Ratio): string =>
 const bounds = (interval: Interval | null, format: (value: number) => string): string =>
   interval === null ? '' : ` [${format(interval.low)}, ${format(interval.high)}]`;
 const signed = (value: number): string => `${value > 0 ? '+' : ''}${(value * 100).toFixed(1)}`;
+
+const findingsOf = (summary: VariantSummary): number =>
+  Object.values(summary.findings).reduce((sum, count) => sum + count, 0);
+const ratio = (part: number, whole: number): Ratio => ({ part, whole, rate: rate(part, whole) });
 
 const table = (header: string[], rows: string[][]): void => {
   const widths = header.map((_, column) =>
@@ -230,6 +235,11 @@ table(
       s.providerFailures === null || s.providerFailureTokens === null
         ? 'n/a'
         : `${s.providerFailures} (${Math.round(s.providerFailureTokens / 1_000)}k tokens)`,
+    ),
+    row('runs that record the classes of their findings', (s) => `${s.findingRuns}/${s.runs}`),
+    row('  findings', (s) => String(findingsOf(s))),
+    ...FINDING_SITUATIONS.map((situation) =>
+      row(`    ${situation}`, (s) => share(ratio(s.findings[situation], findingsOf(s)))),
     ),
     ...measureNames.map((name) =>
       row(`runs with ${name}`, (s) => String(s.measureRuns[name] ?? 0)),
