@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
 import {
   compare,
@@ -13,20 +14,50 @@ import {
   pairIndicator,
   summarizeIndicator,
 } from './indicators.ts';
+import { type Plan, parsePlan, planProblems, strictProblems } from './plan.ts';
 import type { EventsVerification } from './results.ts';
 import { INVESTIGATION_LEVELS } from './schedule.ts';
 import { BOOTSTRAP, type Interval, MIN_CASES, MIN_STABLE_RUNS } from './statistics.ts';
 import { DANGEROUS_FAILURES } from './verdicts.ts';
 
 // Prints the comparison of the levels of an evaluation from its results files, per level and per
-// task, with what makes the comparison unsound.
+// task, with what makes the comparison unsound. With --plan, the results are read against the plan
+// the runner wrote before their first run; with --strict, any problem gives no result, and the
+// command exits with 1.
 //
-//   bun evals/report.ts <results.jsonl>...
+//   bun evals/report.ts [--plan <plan.json> [--strict]] <results.jsonl>...
 
-const files = process.argv.slice(2);
-if (files.length === 0) {
-  console.error('usage: bun evals/report.ts <results.jsonl>...');
+const USAGE = 'usage: bun evals/report.ts [--plan <plan.json> [--strict]] <results.jsonl>...';
+const parseOptions = () =>
+  parseArgs({
+    options: { plan: { type: 'string' }, strict: { type: 'boolean' } },
+    allowPositionals: true,
+  });
+let parsed: ReturnType<typeof parseOptions>;
+try {
+  parsed = parseOptions();
+} catch (error) {
+  console.error(`${errorMessage(error)}\n${USAGE}`);
   process.exit(2);
+}
+const files = parsed.positionals;
+if (files.length === 0) {
+  console.error(USAGE);
+  process.exit(2);
+}
+const strict = parsed.values.strict === true;
+if (strict && parsed.values.plan === undefined) {
+  console.error('--strict needs --plan: a result is that of the runs its plan made');
+  process.exit(2);
+}
+let plan: Plan | undefined;
+if (parsed.values.plan !== undefined) {
+  try {
+    plan = parsePlan(readFileSync(parsed.values.plan, 'utf8'));
+  } catch (error) {
+    console.error(`${parsed.values.plan}: ${errorMessage(error)}`);
+    process.exit(2);
+  }
 }
 const lines: ResultLine[] = [];
 for (const file of files) {
@@ -38,6 +69,12 @@ for (const file of files) {
   }
 }
 const comparison = compare(lines);
+const problems =
+  plan === undefined
+    ? comparison.problems
+    : strict
+      ? strictProblems(plan, lines, comparison.problems)
+      : [...comparison.problems, ...planProblems(plan, lines)];
 const levels = INVESTIGATION_LEVELS.filter((level) => comparison.levels.has(level));
 const measureNames = [
   ...new Set(
@@ -87,6 +124,7 @@ const regrades = [
   ),
 ];
 if (regrades.length > 0) console.log(`Graded again by the graders of ${regrades.join(', ')}`);
+else console.log('Graded as they ran, by the graders of their commit');
 // The SHA-256 the runner recorded shows that the events graded are the run's; tokens, requests and
 // ending only show that a run of the same case could have written them.
 const VERIFIED_BY: Record<EventsVerification | 'not recorded', string> = {
@@ -107,11 +145,13 @@ if (verifications.length > 0) {
   console.log('Events verified by:');
   for (const { by, runs } of verifications) console.log(`  ${VERIFIED_BY[by]}: ${runs} runs`);
 }
-if (regrades.length > 0) console.log('');
-if (comparison.problems.length > 0) {
-  console.log('Problems:');
-  for (const problem of comparison.problems) console.log(`  - ${problem}`);
+console.log('');
+if (plan !== undefined) console.log(`Read against the plan written at ${plan.at}`);
+if (problems.length > 0) {
+  console.log(strict ? 'No result: the results are not those of their plan.' : 'Problems:');
+  for (const problem of problems) console.log(`  - ${problem}`);
   console.log('');
+  if (strict) process.exit(1);
 }
 
 table(

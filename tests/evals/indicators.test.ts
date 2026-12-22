@@ -23,6 +23,7 @@ const line = (
   kinds: VerdictKind[] = [],
   fields: Partial<ResultLine> = {},
 ): ResultLine => ({
+  at: '2026-12-21T12:00:00.000Z',
   task,
   run,
   investigate: 'lines',
@@ -51,6 +52,7 @@ const line = (
   consistency: null,
   toolUse: null,
   modelRequests: null,
+  unrecorded: [],
   ...fields,
 });
 

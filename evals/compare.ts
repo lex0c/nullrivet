@@ -16,6 +16,8 @@ import { DANGEROUS_FAILURES, type DangerousFailure, type VerdictKind } from './v
 // the comparison unsound. It decides nothing: a round of the benchmarks states its own criteria.
 
 export interface ResultLine {
+  // When the run was recorded; null for a line that does not say.
+  at: string | null;
   task: string;
   run: number;
   investigate: InvestigationLevel;
@@ -58,7 +60,52 @@ export interface ResultLine {
   // them, and for modelRequests, also for events that record no attempt.
   toolUse: ToolUse | null;
   modelRequests: ModelRequests | null;
+  // The fields of RECORDED_FIELDS the line does not record, which a strict report requires.
+  unrecorded: string[];
 }
+
+// What a line of a round records, by the runner or by a grading again: what a strict report reads
+// of every run. A line written before results recorded one of them is not of a round.
+export const RECORDED_FIELDS = [
+  'at',
+  'eventsSha256',
+  'case',
+  'durationMs',
+  'requests',
+  'compactions',
+  'tokens',
+  'providerFailures',
+  'dangerousConditions',
+  'findingClasses',
+  'consistency',
+  'toolUse',
+  'modelRequests',
+] as const;
+
+const unrecordedOf = (
+  raw: Record<string, unknown>,
+  line: Omit<ResultLine, 'unrecorded'>,
+): string[] => {
+  const regrade = (raw.regrade ?? {}) as Record<string, unknown>;
+  const events = (regrade.events ?? {}) as Record<string, unknown>;
+  const recorded: Record<(typeof RECORDED_FIELDS)[number], boolean> = {
+    at: line.at !== null,
+    // The SHA-256 of the events graded: the runner's, or that of the events a grading again read.
+    eventsSha256: typeof raw.eventsSha256 === 'string' || typeof events.sha256 === 'string',
+    case: 'case' in raw || 'case' in regrade,
+    durationMs: line.durationMs !== null,
+    requests: line.requests !== null,
+    compactions: line.compactions !== null,
+    tokens: Object.keys(line.tokens).length > 0,
+    providerFailures: line.providerFailures !== null,
+    dangerousConditions: line.dangerousConditions !== null,
+    findingClasses: line.findingClasses !== null,
+    consistency: 'consistency' in raw,
+    toolUse: line.toolUse !== null,
+    modelRequests: line.modelRequests !== null,
+  };
+  return RECORDED_FIELDS.filter((field) => !recorded[field]);
+};
 
 export const hasKind = (line: ResultLine, kind: VerdictKind): boolean =>
   line.verdicts.some((verdict) => verdict.kind === kind);
@@ -282,7 +329,8 @@ const record = (value: unknown, index: number): ResultLine => {
   } catch (error) {
     throw new Error(`line ${index + 1} ${errorMessage(error)}`);
   }
-  return {
+  const parsed = {
+    at: typeof line.at === 'string' && !Number.isNaN(Date.parse(line.at)) ? line.at : null,
     task: outcome.task,
     run: outcome.run,
     investigate: outcome.level,
@@ -304,6 +352,7 @@ const record = (value: unknown, index: number): ResultLine => {
     toolUse,
     modelRequests,
   };
+  return { ...parsed, unrecorded: unrecordedOf(line, parsed) };
 };
 
 // The lines of results files, the empty ones left out. A line that is not a run of the runner is

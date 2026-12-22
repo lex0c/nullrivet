@@ -37,6 +37,7 @@ const line = (
     identity?: Partial<ExperimentIdentity>;
   } = {},
 ): ResultLine => ({
+  at: '2026-12-21T12:00:00.000Z',
   task,
   run,
   investigate: level,
@@ -57,6 +58,7 @@ const line = (
   consistency: null,
   toolUse: null,
   modelRequests: null,
+  unrecorded: [],
   ...fields,
 });
 

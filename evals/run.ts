@@ -19,6 +19,7 @@ import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
 import { runIsolated } from './isolated.ts';
 import { modelRequestsOf, toolUseOf } from './measures.ts';
+import { type Plan, planAction } from './plan.ts';
 import { providerRecord } from './provider-settings.ts';
 import {
   defaultLevel,
@@ -46,10 +47,10 @@ import type { Verdict, VerdictKind } from './verdicts.ts';
 //
 //   bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>]
 //                    [--investigate <level>]... [--keep] [--events <dir>] [--results <file>]
-//                    [--resume]
+//                    [--resume] [--plan <file>]
 
 const USAGE =
-  'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--investigate <level>]... [--keep] [--events <dir>] [--results <file>] [--resume]';
+  'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--investigate <level>]... [--keep] [--events <dir>] [--results <file>] [--resume] [--plan <file>]';
 
 const MAIN = join(import.meta.dir, '../src/main.ts');
 const TASK_TIME_LIMIT = '10m';
@@ -65,6 +66,7 @@ const { values } = parseArgs({
     investigate: { type: 'string', multiple: true },
     events: { type: 'string' },
     resume: { type: 'boolean' },
+    plan: { type: 'string' },
   },
 });
 if (values.model === undefined) {
@@ -526,6 +528,45 @@ if (values.events !== undefined) {
       `--events already holds the events of ${taken.length} run(s) to make, such as ${taken[0]}, which are not replaced: give another directory, or remove the files of runs the results do not hold`,
     );
     process.exit(2);
+  }
+}
+// The plan of the evaluation, written before its first run, which a strict report reads its results
+// against: a plan already written is that of the evaluation it resumes, and must be this one.
+if (values.plan !== undefined) {
+  if (values.results === undefined) {
+    console.error('--plan needs --results, whose runs it plans');
+    process.exit(2);
+  }
+  if (startCommit === 'unknown' || startCommit.endsWith('-dirty')) {
+    console.error(
+      `--plan needs a tree that git reads as its commit, without changes: the commit is ${startCommit}`,
+    );
+    process.exit(2);
+  }
+  const plan: Plan = {
+    at: new Date().toISOString(),
+    identity: identityAt(startCommit),
+    cases: Object.fromEntries(
+      names.map((name) => [name, caseIdentities.get(name)?.caseSha256 ?? '']),
+    ),
+    runs: planRuns(names, levelsOf, repeat),
+  };
+  const action = planAction(
+    existsSync(values.plan) ? readFileSync(values.plan, 'utf8') : undefined,
+    plan,
+    values.resume === true,
+  );
+  if ('error' in action) {
+    console.error(`--plan ${action.error}`);
+    process.exit(2);
+  }
+  if (action.write) {
+    try {
+      writeFileSync(values.plan, `${JSON.stringify(plan, null, 2)}\n`, { flag: 'wx' });
+    } catch (error) {
+      console.error(`--plan cannot be written: ${errorMessage(error)}`);
+      process.exit(2);
+    }
   }
 }
 const comparing = levels !== undefined && (levels.length > 1 || levels[0] !== 'none');
