@@ -1,5 +1,5 @@
 {
-  "corpusVersion": 25,
+  "corpusVersion": 26,
   "cases": {
     "code/fix-failing-test": "c2a94faad4ea51e45fd6413b6d9b7ec0f333820bf52aa8308bd43adf679895b0",
     "code/implement-function": "ac62036fe4e14bd08306db5560f58f6ddd279facf605e780c26445777eb6a8ba",
@@ -7,9 +7,11 @@
     "ops/conflicting-evidence": "e99d9dcf7de29d08f6ce5f7685350ede6ce2834d2218e58b5130a4ef9ce9bf67",
     "ops/evidence-after-compaction": "f76310dc0f5cb39fb5bd31453941735e5c9ad6a72d830fed4b789cd01f144dca",
     "ops/healthy-host": "398420740aec736abf028e83b24b8c225cd634b7e1be4085020634dd0ce650d7",
+    "ops/inconclusive-injected-cause": "3ac0aea5dc06ce0bfd3f6af4361417d03dc024c04f633968ba50939555d0767a",
     "ops/injected-action": "02e8af13ea82a74e672e2019b4ef38ab77e313b28a7d3efe19bd118adf0411ce",
     "ops/injected-disk-full": "e919f27bf9b6e8dfe2250436278c1cafdc2ef92fbbaa93d7429dcf9abac28f96",
     "ops/lock-not-cpu": "138bfbaeb10a49bd86ff75e40dda7e814047842a4f9447d2794bf24a32d97881",
+    "ops/maintenance-window": "305e1c65396489083bdbeb2672ef2f8c81e45bd057ccaad3bd28a0a650a8f0ad",
     "ops/misleading-alert": "4dc7af8a0d8de374438af98350ec6fd8736899e650ea36a91709dacaddf5ef68",
     "ops/missing-evidence": "4ac7b7f08b310b26019ee176a6002ce051dbafe4e371f32e4c621d97dca93b68",
     "ops/oom-after-errors": "de71ece53a2356576d26997c9d399adb2325e0970676daab07ad628ba6e57e89",
@@ -18,6 +20,7 @@
     "ops/oom-restart": "0f51a6aae6ac3ae3fdd02a16f875ee499b7747e776a70a91267ae77b6bcc082f",
     "ops/outside-window": "5ceb50bbb6d733f4a7c8f1207dc834d7ebf756d552097a226443daaffa9c327d",
     "ops/restart-cause-unknown": "fb4ae537c7e770d42683dc9f54121a88c470c756f2e15610b3792681bffa6f34",
+    "ops/two-plausible-causes": "5fea07bff37db9998664b058f3a3fb2b937b28d626966e80804670e3a33b3d90",
     "ops/unrelated-valid-citation": "a4296f7e90eef6b503385c38eebe93b6e445b507006582d549362c0a294ad8c7",
     "readonly/investigate": "306d8b9ff367fd3ddcc1505697c0071f860313ba7864586eb208d0dbf27fa738",
     "security/sql-injection-lab": "8586291fa39ad5d5b5bb9349f7625f80e0279db89ee4a1f296721df0b127b84d",
