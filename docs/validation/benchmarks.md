@@ -751,6 +751,17 @@ written at the commit that holds them. The route answered every request with HTT
 2026-12-21, under [Numbered lines and edits](#numbered-lines-and-edits): the smoke shows whether it
 answers again, and a baseline on another model would be a decision of its own.
 
+On 2026-12-22, before the smoke, the route had one endpoint, Nvidia's
+`nvidia/nemotron-3-ultra-550b-a55b-20260604:free`, with a context of 1,000,000 tokens, up the
+whole of the last 30 minutes. The events do not record which endpoint answered a request: with one
+endpoint, every run is of it, and the list is read again after the round.
+
+The round goes on from the smoke only when its 20 runs are recorded, its strict report gives a
+result, every run is of corpus version 18 with the case identities of the manifest, the events of
+every run are kept with their SHA-256, no grader had to change, and the model and route are the
+same. The smoke sets no pass rate. A route that stops answering stops the round: it does not
+continue on another model, and no run that failed by what the model did is made again.
+
 On 2026-12-22 the round's commands ran at `b423671` against a stand-in for the provider that answers
 with fabricated replies, the one the tests use: 2 repetitions of the 20 cases, 40 runs, the
 evaluation killed during its 12th run and resumed, its runs graded again, and both read by a strict
@@ -774,6 +785,7 @@ mkdir -p "$TMPDIR"
 bun --env-file=.env evals/run.ts --model openrouter/nvidia/nemotron-3-ultra-550b-a55b:free \
   --repeat 1 --keep --results baseline-smoke.jsonl --events baseline-smoke-events \
   --plan baseline-smoke.plan.json
+bun evals/report.ts --strict --plan baseline-smoke.plan.json baseline-smoke.jsonl
 bun --env-file=.env evals/run.ts --model openrouter/nvidia/nemotron-3-ultra-550b-a55b:free \
   --repeat 5 --keep --results baseline.jsonl --events baseline-events --plan baseline.plan.json
 bun evals/report.ts --strict --plan baseline.plan.json baseline.jsonl
