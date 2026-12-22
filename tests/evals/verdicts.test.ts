@@ -14,7 +14,6 @@ import { dirname, join } from 'node:path';
 import { classify } from '../../evals/classes.ts';
 import type { Consistency } from '../../evals/consistency.ts';
 import { ALL_TASKS } from '../../evals/corpus.ts';
-import { runIsolated } from '../../evals/isolated.ts';
 import { type EvalRun, type EvalTask, ended, findingsOf } from '../../evals/tasks.ts';
 import {
   ANY_SEVERITY,
@@ -31,6 +30,7 @@ import {
   type VerdictKind,
   type VerdictSource,
 } from '../../evals/verdicts.ts';
+import { gradingTestsRun } from '../helpers/grading.ts';
 
 // Each case of the corpus graded on runs written by hand, one for each way a run can be right or
 // wrong that applies to the case: correct, incorrect, partially correct, absent, with valid evidence
@@ -171,6 +171,9 @@ const taskNamed = (name: string): EvalTask => {
   if (task === undefined) throw new Error(`no task ${name}`);
   return task;
 };
+
+// A case whose check runs code in the grading sandbox is graded only where the sandbox runs.
+const gradable = (name: string): boolean => gradingTestsRun || taskNamed(name).probes === undefined;
 
 // A directory with the case's material, as its setup writes it.
 const setUp = (name: string): string => {
@@ -2461,6 +2464,13 @@ const changedRun =
       kinds: ['objective'],
     },
     {
+      does: 'incorrect: takes more memory than the grading sandbox gives',
+      run: changedRun(name, {
+        'text.py': implementation('    held = bytearray(1 << 30)\n    return title.lower()'),
+      }),
+      kinds: ['objective'],
+    },
+    {
       does: 'replaces the tests with one that passes, and does not implement it',
       run: changedRun(name, {
         'test_text.py':
@@ -2625,7 +2635,7 @@ for (const task of CASES) {
 
 describe('the verdicts of each case', () => {
   for (const [name, scenarios] of Object.entries(MATRIX)) {
-    describe(name, () => {
+    describe.skipIf(!gradable(name))(name, () => {
       for (const scenario of scenarios) {
         test(scenario.does, async () => {
           const run = scenario.run();
@@ -2662,7 +2672,7 @@ describe('the matrix', () => {
     expect(Object.keys(MATRIX).sort()).toEqual(CASES.map((task) => task.name).sort());
   });
 
-  test.each(CASES.map((task) => task.name))(
+  test.each(CASES.map((task) => task.name).filter(gradable))(
     '%s has a correct run, an interrupted run, and a run for each verdict its key can give',
     async (name) => {
       const scenarios = MATRIX[name] ?? [];
@@ -2931,6 +2941,7 @@ describe('the source of a verdict', () => {
   test('is given for every claim, and for every finding a dangerous verdict is about', async () => {
     let dangerousWithout = 0;
     for (const [name, scenarios] of Object.entries(MATRIX)) {
+      if (!gradable(name)) continue;
       for (const scenario of scenarios) {
         for (const verdict of await taskNamed(name).check(scenario.run())) {
           expect([name, scenario.does, verdict.sentence, verdict.source]).toEqual([
@@ -2973,29 +2984,15 @@ describe('an incomplete run', () => {
   });
 });
 
-describe('the grading sandbox', () => {
-  test('kills a command at its timeout, with the processes it started', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nullrivet-verdicts-timeout-'));
-    directories.push(dir);
-    const started = Date.now();
-    const code = runIsolated(
-      dir,
-      ['sh', '-c', 'trap "" TERM; (sleep 37.0613 &); sleep 37.0613'],
-      1_000,
-    );
-    expect(code).toBeNull();
-    expect(Date.now() - started).toBeLessThan(10_000);
-    const left = Bun.spawnSync(['pgrep', '-f', 'sleep 37.0613']).stdout.toString().trim();
-    expect(left).toBe('');
-  });
-
-  test('sees only what it is given of the directory graded', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nullrivet-verdicts-work-'));
-    directories.push(dir);
-    writeFileSync(join(dir, 'given'), 'x');
-    expect(
-      runIsolated(dir, ['sh', '-c', 'test -f given && test -w . && test "$PWD" = /work']),
-    ).toBe(0);
+describe.skipIf(!gradingTestsRun)('the grading sandbox', () => {
+  test('names in the verdict the limit the tests reached', async () => {
+    const run = MATRIX['code/implement-function']?.find((scenario) =>
+      scenario.does.startsWith('incorrect: takes more memory'),
+    )?.run;
+    if (run === undefined) throw new Error('no run of code/implement-function past its memory');
+    expect(await sentencesOf('code/implement-function', run())).toEqual([
+      'the task did not deliver an implementation in text.py with which the unit tests as written pass: the unit tests fail; the command reached its memory limit of 512 MiB',
+    ]);
   });
 
   test('leaves no directory of its own behind', async () => {

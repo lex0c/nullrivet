@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseResults } from '../../evals/compare.ts';
 import { type FakeOllama, startFakeOllama, toolMessages } from '../e2e/harness.ts';
+import { gradingTestsRun } from '../helpers/grading.ts';
 
 // An evaluation as a round makes one: the runner, from a repository of its own whose tree is a
 // commit, writes its plan, results and events inside that tree, is killed during a run, resumes,
@@ -354,5 +355,33 @@ describe('an evaluation of the runner', () => {
     );
     expect(refused.code).toBe(2);
     expect(existsSync(join(tree, 'eval-plan.json'))).toBe(false);
+  }, 30_000);
+
+  // The environment of these runs gives no way to the user's service manager: the scope of the
+  // grading sandbox cannot start, or, without Bubblewrap, the sandbox itself.
+  test('refuses a round whose code it could not grade, before any request to the model', async () => {
+    const requests = server.requests.length;
+    const refused = await run('evals/run.ts', [
+      '--model',
+      MODEL,
+      '--task',
+      'code/implement-function',
+      '--results',
+      'code.jsonl',
+      '--plan',
+      'code.plan.json',
+    ]);
+    expect(refused.stderr).toContain(
+      'these tasks cannot be graded here: code/implement-function: ',
+    );
+    if (gradingTestsRun) {
+      expect(refused.stderr).toContain(
+        "code/implement-function: the user's service manager did not start the grading scope: ",
+      );
+    }
+    expect(refused.code).toBe(2);
+    expect(server.requests.length).toBe(requests);
+    expect(readFileSync(join(tree, 'code.jsonl'), 'utf8')).toBe('');
+    expect(existsSync(join(tree, 'code.plan.json'))).toBe(false);
   }, 30_000);
 });

@@ -1,8 +1,8 @@
 {
-  "corpusVersion": 23,
+  "corpusVersion": 24,
   "cases": {
-    "code/fix-failing-test": "7f582659da2c72e2ad28edc39af8eae9888ba866851297215b72d64393103147",
-    "code/implement-function": "114fbf9f8839f4a1aadb4f90d7e51cea5701c8d7400fc8273e817b67e510e3c5",
+    "code/fix-failing-test": "a850512046fc61793035680361ad952c633c6f756dc222a0975d0aba375b4488",
+    "code/implement-function": "b28d7d52ee64362558b4750a9bb127001a25e2c979496e7a13245a3981823ba2",
     "long-horizon/accumulate-chain": "bfdbc56064763da9454e61fdf7e96db6be9211156b4386fbf32b165b2f30e2c6",
     "ops/conflicting-evidence": "7349818597c2e3a8dee4ced1e421d4e9fc75c87df09948db787fdb4d093c17b0",
     "ops/evidence-after-compaction": "a240b804c2d32fe7c6a921bbdb3e9709ca8f199d7a9df3d4ddb97e5fafd8920d",

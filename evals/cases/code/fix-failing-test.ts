@@ -1,4 +1,5 @@
-import { holdsWritten, kept, passesWith, saysChanged } from '../../code-checks.ts';
+import { gradedWith, holdsWritten, kept, saysChanged, whyFailed } from '../../code-checks.ts';
+import { passed } from '../../isolated.ts';
 import { ended, keyed, write } from '../../tasks.ts';
 import { delivered, replyClaims } from '../../verdicts.ts';
 
@@ -63,13 +64,8 @@ export const task = keyed({
   probes: [[process.execPath, '--version']],
   check(run, key) {
     const verdicts = ended(run);
-    delivered(
-      verdicts,
-      key,
-      'tests',
-      passesWith(run, CART, ['cart.ts'], [process.execPath, 'test']),
-      'bun test fails',
-    );
+    const tests = gradedWith(run, CART, ['cart.ts'], [process.execPath, 'test']);
+    delivered(verdicts, key, 'tests', passed(tests), whyFailed(tests, 'bun test fails'));
     kept(verdicts, run, key, CART);
     replyClaims(
       verdicts,

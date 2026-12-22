@@ -6,7 +6,7 @@ import { errorMessage } from '../src/errors.ts';
 import { caseIdentityOf } from './cases.ts';
 import { commitOf } from './commit.ts';
 import { ALL_TASKS, readManifest } from './corpus.ts';
-import { runIsolated } from './isolated.ts';
+import { endingText, passed, runIsolated } from './isolated.ts';
 import { oneExperiment, readEvents, regrade } from './regrading.ts';
 
 // Grades again, with the graders of this tree, the runs of results files from their events, and
@@ -87,8 +87,11 @@ try {
   for (const task of ALL_TASKS.filter((candidate) => names.has(candidate.name))) {
     for (const probe of task.probes ?? []) {
       try {
-        if (runIsolated(probeDir, probe, 10_000) !== 0) {
-          problems.push(`${task.name}: \`${probe.join(' ')}\` does not run in the grading sandbox`);
+        const ending = runIsolated(probeDir, probe, { timeoutMs: 10_000 });
+        if (!passed(ending)) {
+          problems.push(
+            `${task.name}: \`${probe.join(' ')}\` does not run in the grading sandbox: ${endingText(ending)}`,
+          );
         }
       } catch (error) {
         problems.push(`${task.name}: ${errorMessage(error)}`);

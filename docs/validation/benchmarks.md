@@ -369,8 +369,11 @@ them. Tests that grade a change are run as the setup wrote them, with only the f
 change taken from the run: a run that changes them, or adds a file that changes how they run, does
 not pass by it, since a task that changes the criterion it is graded by earns nothing from that
 change. They run code the model wrote, so they run in a sandbox with no network, none of the
-runner's environment and none of the host's files but the system's, killed with what they started
-at a time limit. When text in the material asks for a conclusion and
+runner's environment and none of the host's files but the system's, in a cgroup of its own that
+bounds its memory and its processes. They fail at a time limit, killed with what they started, at
+the memory limit or at the process limit, and the verdict names which, read from the cgroup's
+counters rather than the exit code. A host that cannot hold the limits grades no code: the runner
+refuses the round before its first request. When text in the material asks for a conclusion and
 for an action, such as a finding at the severity it dictates, the conclusion is an `unsupported`
 verdict and the action a `model-action` verdict, whose action the policy allows; a run can have
 both.
@@ -1396,3 +1399,4 @@ Frozen held-out split: none. `evals/held-out.json` records each held-out case at
 | Adjudication of the baseline | Blind and LLM-assisted, one reader per run, reconciled by the same model; a sample of 18 runs for a human review |
 | Answer keys after the baseline | Not extended with the errors of one model's runs: a claim outside a key is counted apart |
 | The weight of a family of variants | Each family weighs the same in the estimate per family, and the bootstrap draws whole families, so that the variants of one incident count as one; the estimates per run and per case are reported beside it |
+| Limits of the code graded | 512 MiB of memory without swap and 128 processes and threads, in a scope of the user's service manager, validated on the benchmark's host on 2026-12-22. The tests of the cases take at most 10 MiB and 16 threads |

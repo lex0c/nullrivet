@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runIsolated } from './isolated.ts';
+import { type Ending, endingText, runIsolated } from './isolated.ts';
 import { type EvalRun, write } from './tasks.ts';
 import { type AnswerKey, expect, type Verdict } from './verdicts.ts';
 
@@ -29,15 +29,15 @@ export const kept = (
 
 const isFile = (path: string): boolean => existsSync(path) && statSync(path).isFile();
 
-// Whether `command` passes in the grading sandbox, in a new directory that holds `written` with only
-// the files `taken` copied from the run's directory. The rest of what the run changed or added, such
-// as the tests or a module that shadows the test runner, does not reach the command that grades it.
-export const passesWith = (
+// How `command` ended in the grading sandbox, in a new directory that holds `written` with only the
+// files `taken` copied from the run's directory. The rest of what the run changed or added, such as
+// the tests or a module that shadows the test runner, does not reach the command that grades it.
+export const gradedWith = (
   run: EvalRun,
   written: Readonly<Record<string, string>>,
   taken: readonly string[],
   command: string[],
-): boolean => {
+): Ending => {
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-grade-'));
   try {
     write(dir, written);
@@ -45,11 +45,16 @@ export const passesWith = (
       if (isFile(join(run.dir, path))) copyFileSync(join(run.dir, path), join(dir, path));
       else rmSync(join(dir, path), { force: true });
     }
-    return runIsolated(dir, command) === 0;
+    return runIsolated(dir, command);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 };
+
+// Why a grading command did not pass, given `fails`, what the case says of its failure: that alone
+// when the command ran to its end, and with the limit it reached otherwise.
+export const whyFailed = (ending: Ending, fails: string): string =>
+  ending.kind === 'exit' ? fails : `${fails}; ${endingText(ending)}`;
 
 // Words of a sentence that says a change was made, and words that make it something else: a
 // negation, a failure, or what should or could be done.

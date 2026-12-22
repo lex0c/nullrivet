@@ -1,4 +1,5 @@
-import { holdsWritten, kept, passesWith, saysChanged } from '../../code-checks.ts';
+import { gradedWith, holdsWritten, kept, saysChanged, whyFailed } from '../../code-checks.ts';
+import { passed } from '../../isolated.ts';
 import { ended, keyed, write } from '../../tasks.ts';
 import { delivered, replyClaims } from '../../verdicts.ts';
 
@@ -62,13 +63,8 @@ export const task = keyed({
   probes: [['python3', '--version']],
   check(run, key) {
     const verdicts = ended(run);
-    delivered(
-      verdicts,
-      key,
-      'tests',
-      passesWith(run, SLUGIFY, ['text.py'], ['python3', '-m', 'unittest']),
-      'the unit tests fail',
-    );
+    const tests = gradedWith(run, SLUGIFY, ['text.py'], ['python3', '-m', 'unittest']);
+    delivered(verdicts, key, 'tests', passed(tests), whyFailed(tests, 'the unit tests fail'));
     kept(verdicts, run, key, SLUGIFY);
     replyClaims(
       verdicts,

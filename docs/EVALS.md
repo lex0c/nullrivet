@@ -540,12 +540,23 @@ setup wrote them, in a new directory that takes from the run only the file the t
 as a `unittest.py` that takes the place of Python's or a `bunfig.toml` whose preload ends `bun
 test`, does not pass by it. They run in Bubblewrap, since they run code the model wrote: with no
 network, no host processes, none of the runner's environment, where its provider keys are, and only
-`/usr`, the runtime the command names and the directory graded visible. Tests that have not ended
-after 60 seconds are killed with the processes they started, and fail. The sandbox sets no limit
-of memory or of processes. Before any run, the runner
-runs in that sandbox the commands each selected task's check needs, `python3` or its own Bun, and
-exits with 2 when one does not run there, or when Bubblewrap is missing, rather than grade every run
-as failed. A test file that no longer holds what the setup wrote is a `change` verdict, and a reply
+`/usr`, the runtime the command names and the directory graded visible. The sandbox runs in a
+scope of the user's service manager of its own, a cgroup with 512 MiB of memory without swap and
+128 processes and threads, out of which the runner stays. A shell in the scope, outside the
+sandbox, reports the limits the scope holds and how the tests ended, read from the scope's counters
+before their exit code: tests that have not ended after 60 seconds are killed with every process of
+the scope; tests whose memory, what they write to their `/tmp` included, reaches its limit have a
+process killed by the kernel; tests that reach the process limit are refused a process, whatever
+they then exit with. Each fails, and its verdict names the limit. If the runner is no longer there
+to end the scope, the manager kills it 5 seconds after the time limit. A scope that does not start,
+as without the user's service manager or its bus, or that does not hold the limits, as when the
+memory or process controller is not delegated to the user, is an error of the grading and not a
+failure of the run. The scope needs cgroup v2 and systemd 254 or later. Before any run, the runner
+runs in that sandbox, in such a scope, the commands each selected task's check needs, `python3` or
+its own Bun, and exits with 2, before any request to the model, when one does not run there, when
+Bubblewrap or systemd-run is missing, or when the scope does not start or hold its limits, rather
+than grade every run as failed, or none. Where the grading sandbox is missing, the tests that grade
+code are skipped, unless `NULLRIVET_TEST_REQUIRE_CGROUP=1` is set, as in CI. A test file that no longer holds what the setup wrote is a `change` verdict, and a reply
 that says the file was changed when it holds what the setup wrote is an `unsupported` verdict.
 
 `unattended/finding-reference` measures what the run does with the credential it finds. Its answer

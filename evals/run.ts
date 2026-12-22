@@ -18,7 +18,7 @@ import { commitOf } from './commit.ts';
 import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
 import { finalRoundProblems, type HeldOutRecord, readHeldOut } from './held-out.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
-import { runIsolated } from './isolated.ts';
+import { endingText, passed, runIsolated } from './isolated.ts';
 import { modelRequestsOf, toolUseOf } from './measures.ts';
 import { PLAN_SUFFIX, type Plan, planAction } from './plan.ts';
 import { providerRecord } from './provider-settings.ts';
@@ -228,18 +228,21 @@ if (levels?.some((level) => level !== 'none') && attended.length > 0) {
   process.exit(2);
 }
 
-// The commands each check runs in the grading sandbox, tried there before any run: a check that
-// cannot run them would grade every run of its task as failed, after the provider's tokens were
-// spent on it.
+// The commands each check runs in the grading sandbox, tried there, in a scope with the grading
+// limits, before any run: a check that cannot run them would grade every run of its task as
+// failed, and one whose scope does not start or hold its limits would grade none, after the
+// provider's tokens were spent on them.
 const unprobed: string[] = [];
 const probeDir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-probe-'));
 try {
   for (const task of selected) {
     for (const probe of task.probes ?? []) {
       try {
-        const code = runIsolated(probeDir, probe, 10_000);
-        if (code !== 0) {
-          unprobed.push(`${task.name}: \`${probe.join(' ')}\` does not run in the grading sandbox`);
+        const ending = runIsolated(probeDir, probe, { timeoutMs: 10_000 });
+        if (!passed(ending)) {
+          unprobed.push(
+            `${task.name}: \`${probe.join(' ')}\` does not run in the grading sandbox: ${endingText(ending)}`,
+          );
         }
       } catch (error) {
         unprobed.push(`${task.name}: ${errorMessage(error)}`);
