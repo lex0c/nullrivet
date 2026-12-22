@@ -231,7 +231,7 @@ const runTask = async (task: EvalTask, level: InvestigationLevel): Promise<TaskR
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-'));
   task.setup(dir);
   const before = snapshot(dir);
-  const commit = commitOf(values.results);
+  const commit = commitOf([values.results, values.plan]);
   const started = performance.now();
   const child = Bun.spawn(
     [
@@ -489,7 +489,7 @@ const attempt = async (task: EvalTask, planned: PlannedRun): Promise<Attempted> 
 // The runs the results held before this invocation, by key, each with its line.
 let recorded = new Map<string, RecordedRun>();
 let elsewhere = 0;
-const startCommit = commitOf(values.results);
+const startCommit = commitOf([values.results, values.plan]);
 if (values.resume === true && values.results !== undefined && existsSync(values.results)) {
   // A changed tree is recorded as its commit marked dirty, which two different changes share: its
   // runs cannot be told from those of another changed tree.

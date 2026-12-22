@@ -142,8 +142,10 @@ run did, such as a command the model ran or the error that ended it: a results f
 what the model wrote.
 
 The commit is read before each run, since the tree can change between runs, and is marked `-dirty`
-when the tree differs from it. Results files do not count: the one given, and any other `*.jsonl`.
-When git cannot tell, as outside a repository or without git, the commit is `unknown`.
+when the tree differs from it. The files of the evaluation do not count: the results and the plan
+given, and any `*.jsonl`, as the events, so that an evaluation that writes them inside the tree
+still runs from its commit. When git cannot tell, as outside a repository or without git, the commit
+is `unknown`.
 
 ```bash
 bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unattended/ \

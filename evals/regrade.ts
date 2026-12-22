@@ -33,7 +33,7 @@ const eventsOptions = { events: values.events, experimentEvents: values['experim
 
 // The version the lines record names the graders only when the tree is that of its commit and the
 // manifest holds the cases as they are.
-const commit = commitOf(undefined);
+const commit = commitOf([]);
 if (commit === 'unknown' || commit.endsWith('-dirty')) {
   console.error(
     `the graders' tree is commit '${commit}', which does not identify it: commit the graders before grading again`,
