@@ -19,7 +19,7 @@ bun evals/report.ts --strict --plan eval.plan.json eval.jsonl
 |---|---|
 | `--model <id>` | Model to evaluate (required). |
 | `--effort <level>` | Reasoning effort passed to the CLI. |
-| `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. Held-out cases are left out of every selection but that of `--held-out`, and a name that matches only held-out cases is an error: see [Cases](#cases). |
+| `--task <name>` | Run only the tasks whose name starts with this; repeatable. Without it, the runner runs the cases of the corpus: a task written for one round, as those of `edits/`, runs only when a name selects it. A name that matches no task is an error. Held-out cases are left out of every selection but that of `--held-out`, and a name that matches only held-out cases is an error: see [Cases](#cases). |
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--investigate <level>` | Run each task at this level of `--investigate`: `none` or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. Without it, each task runs at the CLI's default: an unattended task at `lines`, any other at `none`. An unattended task is always given its level, so that a run does not depend on the default. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |

@@ -217,12 +217,18 @@ describe('selecting the tasks of an evaluation', () => {
 
   test('leaves held-out cases out of every selection', () => {
     const all = selectTasks(TASKS, undefined);
-    expect(names(all.selected)).toEqual(['ops/a', 'edits/c']);
+    expect(names(all.selected)).toEqual(['ops/a']);
     expect(all.leftOut).toBe(2);
     const ops = selectTasks(TASKS, ['ops/']);
     expect(names(ops.selected)).toEqual(['ops/a']);
     expect(ops.leftOut).toBe(1);
     expect(ops.otherSplitOnly).toEqual([]);
+  });
+
+  test('without a pattern, of the cases of the corpus: a task of one round runs when named', () => {
+    expect(names(selectTasks(TASKS, undefined).selected)).toEqual(['ops/a']);
+    expect(names(selectTasks(TASKS, ['edits/']).selected)).toEqual(['edits/c']);
+    expect(names(selectTasks(TASKS, ['ops/', 'edits/']).selected)).toEqual(['ops/a', 'edits/c']);
   });
 
   test('names a pattern that matches only held-out cases, and one that matches nothing', () => {
@@ -240,7 +246,8 @@ describe('selecting the tasks of an evaluation', () => {
   test('of the final round, selects held-out cases alone', () => {
     const all = selectTasks(TASKS, undefined, 'held-out');
     expect(names(all.selected)).toEqual(['ops/b', 'x/d']);
-    expect(all.leftOut).toBe(2);
+    // The dev case; the task of one round is no case of the corpus, which the selection holds.
+    expect(all.leftOut).toBe(1);
     expect(selectTasks(TASKS, ['ops/'], 'held-out')).toMatchObject({
       otherSplitOnly: [],
       leftOut: 1,

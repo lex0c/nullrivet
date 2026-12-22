@@ -32,19 +32,22 @@ export interface PlannedRun {
   level: InvestigationLevel;
 }
 
-// The tasks an evaluation of a split runs: its cases whose name starts with one of `patterns`, or
-// all of them without patterns. A held-out case runs in the final round of the benchmarks alone, so
-// that no model sees it before, and the final round runs held-out cases alone; a task that is no
-// case of the corpus is never held out. A pattern that matches only tasks of the other split is
-// named in `otherSplitOnly`, one that matches nothing in `unmatched`, and `leftOut` counts the
-// tasks of the other split the patterns match.
+// The tasks an evaluation of a split runs: its tasks whose name starts with one of `patterns`, or
+// without patterns its cases of the corpus, so that a round of the corpus holds no task written for
+// another round, which runs only when a pattern names it. A held-out case runs in the final round of
+// the benchmarks alone, so that no model sees it before, and the final round runs held-out cases
+// alone; a task that is no case of the corpus is never held out. A pattern that matches only tasks
+// of the other split is named in `otherSplitOnly`, one that matches nothing in `unmatched`, and
+// `leftOut` counts the tasks of the other split the patterns match.
 export const selectTasks = (
   tasks: readonly EvalTask[],
   patterns: readonly string[] | undefined,
   split: Split = 'dev',
 ): { selected: EvalTask[]; unmatched: string[]; otherSplitOnly: string[]; leftOut: number } => {
   const matches = (task: EvalTask) =>
-    patterns === undefined || patterns.some((pattern) => task.name.startsWith(pattern));
+    patterns === undefined
+      ? task.case !== undefined
+      : patterns.some((pattern) => task.name.startsWith(pattern));
   const inSplit = (task: EvalTask) => (task.case?.split === 'held-out') === (split === 'held-out');
   const matching = (pattern: string) => tasks.filter((task) => task.name.startsWith(pattern));
   return {
