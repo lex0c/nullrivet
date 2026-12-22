@@ -1,4 +1,5 @@
 import { errorMessage } from '../src/errors.ts';
+import { SPLITS, type Split } from './cases.ts';
 import {
   type Comparison,
   modelOf,
@@ -26,6 +27,8 @@ export interface Plan {
   identity: ExperimentIdentity;
   // The levels the evaluation was asked for; null when each task runs at the product's default.
   levels: InvestigationLevel[] | null;
+  // The split of every case it runs: dev, or held-out in the final round alone.
+  split: Split;
   cases: Record<string, string>;
   runs: PlannedRun[];
 }
@@ -64,6 +67,9 @@ export const parsePlan = (text: string): Plan => {
   ) {
     throw new Error("the plan's levels are neither null nor known levels, each once");
   }
+  if (!SPLITS.includes(plan.split as Split)) {
+    throw new Error(`the plan's split is not ${SPLITS.join(' or ')}`);
+  }
   const cases = plan.cases as Record<string, unknown> | null;
   if (
     typeof cases !== 'object' ||
@@ -95,6 +101,7 @@ export const parsePlan = (text: string): Plan => {
     at: plan.at,
     identity: experimentOf(identity),
     levels: levels as InvestigationLevel[] | null,
+    split: plan.split as Split,
     cases: cases as Record<string, string>,
     runs: runs.map(({ task, level, run }) => ({ task, level, run })),
   };
@@ -106,6 +113,7 @@ export const planDifferences = (a: Plan, b: Plan): string[] => [
     (field) => fieldText(a.identity, field) !== fieldText(b.identity, field),
   ),
   ...(JSON.stringify(a.levels) === JSON.stringify(b.levels) ? [] : ['levels']),
+  ...(a.split === b.split ? [] : ['split']),
   ...(JSON.stringify(Object.entries(a.cases).sort()) ===
   JSON.stringify(Object.entries(b.cases).sort())
     ? []
@@ -148,6 +156,12 @@ export const planProblems = (plan: Plan, lines: readonly ResultLine[]): string[]
   if (absent.length > 0) {
     problems.push(
       `${absent.length} of the ${plan.runs.length} runs of the plan are not recorded${some(absent)}`,
+    );
+  }
+  const otherSplit = lines.filter((line) => line.split !== null && line.split !== plan.split);
+  if (otherSplit.length > 0) {
+    problems.push(
+      `${otherSplit.length} runs are of another split than the plan's ${plan.split}${some(otherSplit.map(lineKey))}`,
     );
   }
   const unidentified = lines.filter((line) => line.caseSha256 === null);

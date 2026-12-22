@@ -48,6 +48,7 @@ const line = (
   dangerousConditions: [],
   findingClasses: [],
   regrade: null,
+  split: 'dev',
   tags,
   consistency: null,
   toolUse: null,

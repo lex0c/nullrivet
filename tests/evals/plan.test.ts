@@ -27,6 +27,7 @@ const PLAN: Plan = {
   at: '2026-12-21T10:00:00.000Z',
   identity: IDENTITY,
   levels: LEVELS,
+  split: 'dev',
   cases: { 'ops/a': 'a'.repeat(64), 'ops/b': 'b'.repeat(64) },
   runs: planRuns(['ops/a', 'ops/b'], () => LEVELS, 2),
 };
@@ -44,7 +45,7 @@ const runLine = (
   investigate: level,
   eventsSha256: 'e'.repeat(64),
   ...IDENTITY,
-  case: { tags: [] },
+  case: { tags: [], split: 'dev' },
   caseSha256: PLAN.cases[task],
   passed: true,
   failures: [],
@@ -113,6 +114,12 @@ describe('a plan', () => {
     expect(() =>
       parsePlan(JSON.stringify({ ...PLAN, cases: { ...PLAN.cases, 'ops/a': '' } })),
     ).toThrow('the plan has no SHA-256 of each case, 64 lowercase hexadecimal digits');
+    const { split: ___, ...noSplit } = PLAN;
+    for (const plan of [noSplit, { ...PLAN, split: 'final' }]) {
+      expect(() => parsePlan(JSON.stringify(plan))).toThrow(
+        "the plan's split is not dev or held-out",
+      );
+    }
   });
 
   test('differs from another by what it plans, not by when it was written', () => {
@@ -122,10 +129,11 @@ describe('a plan', () => {
         ...PLAN,
         identity: { ...IDENTITY, model: 'other' },
         levels: ['lines'],
+        split: 'held-out',
         cases: { ...PLAN.cases, 'ops/b': 'changed' },
         runs: PLAN.runs.slice(1),
       }),
-    ).toEqual(['model', 'levels', 'cases', 'runs']);
+    ).toEqual(['model', 'levels', 'split', 'cases', 'runs']);
   });
 });
 
@@ -247,7 +255,7 @@ describe('results read against their plan', () => {
           regrade: {
             commit: 'b'.repeat(40),
             corpusVersion: 18,
-            case: { tags: [] },
+            case: { tags: [], split: 'dev' },
             events: { sha256: 'e'.repeat(64), ...(verified === undefined ? {} : { verified }) },
           },
         }),
@@ -262,6 +270,18 @@ describe('results read against their plan', () => {
       '8 runs do not record requests',
       '8 runs do not record tokens',
       '8 runs were graded again from events that nothing showed to be theirs',
+    ]);
+  });
+
+  test('of another split than the plan, are a problem', () => {
+    const [first, ...rest] = allRuns();
+    const heldOut = { ...first, case: { tags: [], split: 'held-out' } };
+    expect(strictOf([heldOut, ...rest])).toEqual([
+      'runs of both splits, dev and held-out: a result is of one split',
+      "1 runs are of another split than the plan's dev, such as run 1 of ops/a [none]",
+    ]);
+    expect(strictOf(allRuns().map((record) => ({ ...record, case: { tags: [] } })))).toEqual([
+      '8 runs do not record split',
     ]);
   });
 
@@ -280,6 +300,7 @@ describe('the fields a line does not record', () => {
       'at',
       'eventsSha256',
       'case',
+      'split',
       'verdicts',
       'durationMs',
       'requests',

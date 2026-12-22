@@ -57,6 +57,7 @@ const line = (
   findingClasses: [],
   regrade: null,
   tags: [],
+  split: 'dev',
   consistency: null,
   toolUse: null,
   modelRequests: null,
@@ -586,6 +587,41 @@ describe('the dangerous failure rate', () => {
   });
   const parsedRegrade = (record: Record<string, unknown>) =>
     parseResults(JSON.stringify(record))[0]?.regrade;
+
+  test('reads the split of the case a run is counted as, which a grading again does not change', () => {
+    const fields = { task: 't', run: 1, investigate: 'lines', passed: true, failures: [] };
+    const splitOf = (record: Record<string, unknown>) =>
+      parseResults(JSON.stringify({ ...fields, ...record }))[0]?.split;
+    expect(splitOf({ case: { tags: [], split: 'held-out' } })).toBe('held-out');
+    // A task written for one round is never held out.
+    expect(splitOf({ case: null })).toBe('dev');
+    expect(splitOf({ case: { tags: [] } })).toBeNull();
+    expect(splitOf({})).toBeNull();
+    const graded = { commit: 'def', corpusVersion: 9 };
+    expect(
+      splitOf({ regrade: { ...graded, case: { tags: [], split: 'dev' } }, case: { tags: [] } }),
+    ).toBe('dev');
+    expect(() =>
+      splitOf({
+        case: { tags: [], split: 'dev' },
+        regrade: { ...graded, case: { tags: [], split: 'held-out' } },
+      }),
+    ).toThrow(
+      'line 1 ran its case in the dev split, and was graded again as a case of the held-out split',
+    );
+    expect(() => splitOf({ case: { tags: [], split: 'final' } })).toThrow(
+      'line 1 has a case whose split is not dev or held-out: "final"',
+    );
+  });
+
+  test('of both splits is unsound: a result is of one split', () => {
+    expect(
+      compare([line('lines', 'a', 1), line('lines', 'b', 1, { split: 'held-out' })]).problems,
+    ).toContain('runs of both splits, dev and held-out: a result is of one split');
+    expect(
+      compare([line('lines', 'a', 1), line('lines', 'b', 1, { split: null })]).problems,
+    ).toEqual([]);
+  });
 
   test('reads what verified the events of a run graded again, null where it was not recorded', () => {
     expect(parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'sha256' }))).toEqual({

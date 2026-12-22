@@ -139,8 +139,9 @@ evidence-driven investigation saw the most failures, and add `L4` cases that com
   frozen, and their hashes recorded under [Freeze](#freeze), before the final round.
 - They are tested with fabricated runs only. No model runs a held-out case before the final round,
   smoke included. The runner leaves held-out cases out of every selection, a name or a prefix that
-  matches one included, and records the split of each run. Running them is the final round's,
-  which phase 2 adds.
+  matches one included, and records the split of each run, and its plan the split of the
+  evaluation. A report of runs of both splits is unsound, and a strict one gives no result. Running
+  them is the final round's, which phase 2 adds.
 - A family belongs to one split. The two splits share no incident, and a held-out case is not a
   variation of a `dev` case. A test fails when a family is declared in both.
 - A defect found in a held-out case during the final round excludes the case from the result, with

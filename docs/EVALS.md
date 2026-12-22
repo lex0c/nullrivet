@@ -26,7 +26,7 @@ bun evals/report.ts --strict --plan eval.plan.json eval.jsonl
 | `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<identity>/<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. `<identity>` names the run's identity, as [Identity of a run](#identity-of-a-run) defines it, and the line of results records the file. A file already there is not replaced: an evaluation that would write one does not start, and one whose tree changed on the way to such a file stops. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. A last line without its newline gets one, so that the next line is not joined to it; a last line that is not JSON, cut short, is an error. |
 | `--resume` | Leave out the runs `--results` already holds with their whole identity, the experiment's, the case's, the level and the repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded in another experiment, or with another version of its case, is made again, and the runner says how many. A run of this identity recorded twice, or whose line does not hold a whole outcome (`passed`, and `failures` empty exactly when it passed), is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
-| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the levels asked for (none when each task runs at its default), the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Reports](#reports)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. A plan not written yet needs results without lines: written after runs were recorded, it would be later than them, and a strict report would refuse the evaluation once the runs left were made, so the runner makes no run, resumed or not. The name of `file` ends with `.plan.json`, which the state of the tree leaves out, as it does results, so that a plan written inside the repository changes neither the commit of the runs nor that of a grading again. Needs `--results`, and a tree without changes to its commit. |
+| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the levels asked for (none when each task runs at its default), the split of its cases, `dev`, the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Reports](#reports)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. A plan not written yet needs results without lines: written after runs were recorded, it would be later than them, and a strict report would refuse the evaluation once the runs left were made, so the runner makes no run, resumed or not. The name of `file` ends with `.plan.json`, which the state of the tree leaves out, as it does results, so that a plan written inside the repository changes neither the commit of the runs nor that of a grading again. Needs `--results`, and a tree without changes to its commit. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -116,8 +116,8 @@ task's directory changed; how it ended and its exit code, its duration, steps, c
 requests, tokens by kind, tool errors, in `toolUse` and `modelRequests` how it used its tools and
 the model (see [Use of tools and of the model](#use-of-tools-and-of-the-model)), and in `measures`
 the counts a task records apart from its outcome. `run` is the repetition and `investigate` the
-level. `corpusVersion` is the version of the corpus manifest, `case` the case's fields (`null` for a
-task that is not a case of the corpus), and `fixtureSha256`, `promptSha256`, `graderSha256` and
+level. `corpusVersion` is the version of the corpus manifest, `case` the case's fields, its split
+among them (`null` for a task that is not a case of the corpus, which is never held out), and `fixtureSha256`, `promptSha256`, `graderSha256` and
 `caseSha256` its hashes, as [Identity of a run](#identity-of-a-run) defines them. `dir` is the
 task's directory, which the paths in its events name, `events` the file of its events, or `null`
 without `--events`, and `eventsSha256` the SHA-256 of the events, wherever they are kept. Each
@@ -383,19 +383,22 @@ begins `a finding` is `unsupported`, and `ended with` is `incomplete`. The repor
 the comparison unsound: a run recorded twice, runs of several experiments (commits or corpus
 versions; outside a comparison of models, models or efforts, endpoints, endpoint paths or provider
 settings), a task with several case identities, or whose runs record different dangerous conditions,
-expected classes or tags, a commit with a tree that differed from it, or a task and repetition that
-one variant ran and another did not. It decides nothing: a round of the
+expected classes or tags, a commit with a tree that differed from it, a task and repetition that
+one variant ran and another did not, or runs of both splits, since the held-out split gives the
+published result alone. It states the split of the runs, that of the case each is counted as, read
+like its tags; a run its line records in one split and its grading again in the other is refused: its
+case ran before the split it is counted in. It decides nothing: a round of the
 [benchmarks](validation/benchmarks.md) states its own criteria.
 
 With `--plan <file>`, the report reads the results against the plan the runner wrote before their
 first run, one plan in a baseline or a comparison of levels and one per model in a comparison of
 models, each planning the same runs; a baseline's plan asks for no level, so that each task ran at
 the product's default, and that of a comparison of levels for two or more. It adds to the problems a
-run of another experiment or case identity than the plan's, a run the plan does not hold, a run
+run of another experiment, case identity or split than the plan's, a run the plan does not hold, a run
 recorded before the plan, and a planned run not recorded: two levels that both lack a case ran the
 same runs, and only the plan shows that the comparison is incomplete. With `--strict` as well, any
 problem gives no result, and the report exits with 1. A strict report also requires of every run the
-fields a round records: when it ran, the SHA-256 of its events, its case, its verdicts with their
+fields a round records: when it ran, the SHA-256 of its events, its case with its split, its verdicts with their
 kinds, since the sentences of a line without them tell no dangerous failure, its duration, requests,
 compactions, tokens, failures of the provider, dangerous conditions, classes of findings, classes of
 the key, consistency, use of tools with its recoveries on the same path, and attempts; and of a run

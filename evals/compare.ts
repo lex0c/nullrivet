@@ -1,4 +1,5 @@
 import { errorMessage } from '../src/errors.ts';
+import { SPLITS, type Split } from './cases.ts';
 import { type Classification, conflicting, FINDING_CLASSES, type FindingClass } from './classes.ts';
 import { CONSISTENCY_STATES, type Consistency } from './consistency.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
@@ -55,6 +56,10 @@ export interface ResultLine {
   // a grading again, or else those it ran with; none for a task that is no case of the corpus, and
   // null for a line that does not record its case.
   tags: readonly string[] | null;
+  // The split of the case the run is counted as, read as its tags are: a task that is no case of
+  // the corpus is never held out, and counts as dev; null for a line that does not record its
+  // case's split.
+  split: Split | null;
   // Whether the reply concludes what the findings concluded; null where the case does not compare
   // them, or the line was written before results recorded it.
   consistency: Consistency | null;
@@ -84,6 +89,7 @@ export const RECORDED_FIELDS = [
   'at',
   'eventsSha256',
   'case',
+  'split',
   'verdicts',
   'durationMs',
   'requests',
@@ -109,6 +115,7 @@ const unrecordedOf = (
     // The SHA-256 of the events graded: the runner's, or that of the events a grading again read.
     eventsSha256: typeof raw.eventsSha256 === 'string' || typeof events.sha256 === 'string',
     case: 'case' in raw || 'case' in regrade,
+    split: line.split !== null,
     verdicts: Array.isArray(raw.verdicts),
     durationMs: line.durationMs !== null,
     requests: line.requests !== null,
@@ -224,6 +231,34 @@ const tagsOf = (line: Record<string, unknown>): string[] | null => {
     throw new Error('has a case without a list of tags');
   }
   return fields.tags;
+};
+
+const splitIn = (fields: unknown): Split | null | undefined => {
+  if (fields === undefined) return undefined;
+  if (fields === null) return 'dev';
+  const split = (fields as { split?: unknown }).split;
+  if (split === undefined) return null;
+  if (!SPLITS.includes(split as Split)) {
+    throw new Error(
+      `has a case whose split is not ${SPLITS.join(' or ')}: ${JSON.stringify(split)}`,
+    );
+  }
+  return split as Split;
+};
+
+// A case is in one split from its writing: a run of a case that a grading again reads in another
+// split ran it before the split it is counted in, as when a case run during development is held
+// out later.
+const splitOf = (line: Record<string, unknown>): Split | null => {
+  const regrade = line.regrade as Record<string, unknown> | undefined;
+  const ran = splitIn(line.case);
+  const graded = regrade !== undefined && 'case' in regrade ? splitIn(regrade.case) : undefined;
+  if (ran != null && graded != null && ran !== graded) {
+    throw new Error(
+      `ran its case in the ${ran} split, and was graded again as a case of the ${graded} split`,
+    );
+  }
+  return (graded === undefined ? ran : graded) ?? null;
 };
 
 const consistencyOf = (value: unknown): Consistency | null => {
@@ -426,6 +461,7 @@ const record = (value: unknown, index: number): ResultLine => {
   let expectedClasses: FindingClass[] | null;
   let regrade: ResultLine['regrade'];
   let tags: ResultLine['tags'];
+  let split: ResultLine['split'];
   let consistency: ResultLine['consistency'];
   let toolUse: ResultLine['toolUse'];
   let modelRequests: ResultLine['modelRequests'];
@@ -450,6 +486,7 @@ const record = (value: unknown, index: number): ResultLine => {
     expectedClasses = expectedClassesOf(line.expectedClasses);
     regrade = regradeOf(line);
     tags = tagsOf(line);
+    split = splitOf(line);
     consistency = consistencyOf(line.consistency);
     toolUse = toolUseOf(line.toolUse);
     modelRequests = modelRequestsOf(line.modelRequests);
@@ -485,6 +522,7 @@ const record = (value: unknown, index: number): ResultLine => {
     expectedClasses,
     regrade,
     tags,
+    split,
     consistency,
     toolUse,
     modelRequests,
@@ -880,6 +918,11 @@ export const compare = (lines: ResultLine[], asked?: ReportMode): Comparison => 
     }
   } else {
     problems.push(...configurationProblems(lines, ''));
+  }
+  // The held-out split gives the published result, which no run of a case tuned on may join.
+  const splits = SPLITS.filter((split) => lines.some((line) => line.split === split));
+  if (splits.length > 1) {
+    problems.push(`runs of both splits, ${splits.join(' and ')}: a result is of one split`);
   }
   const versions = distinct(lines.map((line) => fieldText(line.identity, 'corpusVersion')));
   if (versions.length > 1) problems.push(`several corpus versions: ${versions.join(', ')}`);

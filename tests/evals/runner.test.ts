@@ -213,6 +213,7 @@ describe('an evaluation of the runner', () => {
     ]);
     expect(strict.stderr).toBe('');
     expect(strict.stdout).toContain('a baseline: the runs of one model, each task at one level');
+    expect(strict.stdout).toContain('Split: dev');
     expect(strict.stdout).not.toContain('No result');
     expect(strict.code).toBe(0);
 

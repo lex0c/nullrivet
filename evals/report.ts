@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
+import { SPLITS } from './cases.ts';
 import {
   compare,
   FINDING_SITUATIONS,
@@ -139,6 +140,8 @@ const row = (label: string, value: (summary: VariantSummary) => string): string[
 ];
 
 console.log(`${MODES[comparison.mode]}`);
+const splits = SPLITS.filter((split) => lines.some((line) => line.split === split));
+console.log(`Split: ${splits.length === 0 ? 'not recorded' : splits.join(', ')}`);
 console.log(
   `${lines.length} runs: ${variants.map((variant) => `${variant} ${comparison.variants.get(variant)?.runs}`).join(', ')}\n`,
 );

@@ -563,6 +563,7 @@ if (values.plan !== undefined) {
     at: new Date().toISOString(),
     identity: identityAt(startCommit),
     levels: levels ?? null,
+    split: 'dev',
     cases: Object.fromEntries(
       names.map((name) => [name, caseIdentities.get(name)?.caseSha256 ?? '']),
     ),
