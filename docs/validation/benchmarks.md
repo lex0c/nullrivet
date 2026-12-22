@@ -728,6 +728,59 @@ The runs were scored again with the grader as corrected after the round, under F
 outcome stays the same. Three runs ran a shell command, each `ls -la` of `retest/`, which changes
 no file.
 
+### Baseline
+
+The baseline measures the configuration nullrivet ships, on the free model under
+[Models](#models), and gives the tokens and requests from which the cost of the paid rounds is
+projected. It decides nothing else; its results are the reference of the rounds after it.
+
+| Field | Value |
+|---|---|
+| Frozen | The cases and graders of commit `b423671`, unchanged since; each run records the commit it ran at |
+| Corpus version | 18 |
+| Cases | The 20 `dev` cases of the corpus, the runner's selection without `--task`; the corpus holds no held-out case yet |
+| Model | `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
+| Levels | The product's defaults, without `--investigate`: `lines` for the unattended cases, `none` for the others |
+| Repeats | 5 of each case, 100 runs, after a smoke of one run of each case, 20 runs |
+| Plans | The SHA-256 of the smoke's plan and of the round's, recorded here once the runner has written them |
+
+At the figures of [Rounds](#rounds), the smoke and the round take about 720 requests, within the
+free route's 1000 a day, 6.4 million tokens and 4 hours, with no cost in money. After the smoke,
+only the changes [Freeze](#freeze) allows are made, each recorded there, and the round's plan is
+written at the commit that holds them. The route answered every request with HTTP 400 on
+2026-12-21, under [Numbered lines and edits](#numbered-lines-and-edits): the smoke shows whether it
+answers again, and a baseline on another model would be a decision of its own.
+
+On 2026-12-22 the round's commands ran at `b423671` against a stand-in for the provider that answers
+with fabricated replies, the one the tests use: 2 repetitions of the 20 cases, 40 runs, the
+evaluation killed during its 12th run and resumed, its runs graded again, and both read by a strict
+report against their plan. Each report gave a result, and the grading again verified the events of
+the 40 runs by their SHA-256 and changed no outcome, verdict or class. The replies listed the
+files, read one and recorded a finding, a declared compromise in every other run, so that the
+rehearsal went through the classes of the findings and the dangerous failure rates: it measures the
+pipeline, not a model. It found that the runner, without `--task`, also ran the two tasks of the
+round of numbered lines and edits, which `b423671` leaves out.
+
+The checks of `code/fix-failing-test`, `code/implement-function` and
+`long-horizon/accumulate-chain` read the files the run left, and their runs are graded again only
+while the run's directory exists. The round keeps every directory, with `--keep`, under a `TMPDIR`
+on a disk that a restart does not empty: `/tmp` is a memory file system on the machine that runs
+it. The rehearsal ran with such a `TMPDIR` under the home directory, which the sandbox accepts as
+long as no repository holds it.
+
+```sh
+export TMPDIR="$HOME/.local/share/nullrivet-evals/benchmarks/baseline-tmp"
+mkdir -p "$TMPDIR"
+bun --env-file=.env evals/run.ts --model openrouter/nvidia/nemotron-3-ultra-550b-a55b:free \
+  --repeat 1 --keep --results baseline-smoke.jsonl --events baseline-smoke-events \
+  --plan baseline-smoke.plan.json
+bun --env-file=.env evals/run.ts --model openrouter/nvidia/nemotron-3-ultra-550b-a55b:free \
+  --repeat 5 --keep --results baseline.jsonl --events baseline-events --plan baseline.plan.json
+bun evals/report.ts --strict --plan baseline.plan.json baseline.jsonl
+```
+
+A command stopped on the way, by the provider or otherwise, is given again with `--resume`.
+
 ## Results before the baseline
 
 ### The kept runs graded again
