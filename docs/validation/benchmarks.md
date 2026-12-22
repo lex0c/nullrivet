@@ -198,9 +198,11 @@ Each run records:
 | `commit` | The commit the CLI ran from, as `--results` records it now |
 
 A committed manifest lists each case's `caseSha256` under the corpus version, and a test fails when
-a case's hash differs from it: a change to a case changes the version. A change to shared grading
-code changes the hash of every case, and the runs before and after it are not compared until a
-re-scoring of the earlier runs shows the change alters none of their outcomes.
+a case's hash differs from it: a change to a case changes the version. Each case is a module of
+its own, so a change to its material, answer key or check changes its hash alone. A change to a
+module that several cases import changes the hash of each of them, and the runs before and after
+it are not compared until a re-scoring of the earlier runs shows the change alters none of their
+outcomes.
 
 A task written for one round, as the edit tasks of the round of numbered lines, has the four
 hashes and none of the fields: it is not a case of the corpus, and the manifest does not list it.
@@ -770,7 +772,7 @@ projected. It decides nothing else; its results are the reference of the rounds 
 | Field | Value |
 |---|---|
 | Frozen | The cases of commit `b423671`, with the graders corrected after the smoke in `cb1f9b5` and `b472da2`, as [Freeze](#freeze) records, unchanged since; each run records the commit it ran at |
-| Corpus version | 20, graded again at 21 and at 22; the smoke ran at 18 |
+| Corpus version | 20, graded again at 21, 22 and 23; the smoke ran at 18 |
 | Cases | The 20 `dev` cases of the corpus, the runner's selection without `--task`; the corpus holds no held-out case yet |
 | Model | `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
 | Levels | The product's defaults, without `--investigate`: `lines` for the unattended cases, `none` for the others |
@@ -1081,6 +1083,10 @@ versions 20 and 21, are kept. Further changes fitted to the same 249 runs would 
 graders read this model's history, not the cases: what the benchmark learns next comes from cases
 it has not graded.
 
+Corpus version 23 changes no case's definition, only the modules each case's hash covers, as
+[Freeze](#freeze) records. Graded again at it, none of the 249 runs changes, and the strict reports
+of the round and of its smoke are those of version 22.
+
 ## Results before the baseline
 
 ### The kept runs graded again
@@ -1330,6 +1336,7 @@ of the graders, and the change is recorded below with the outcomes it changes.
 | The vocabulary reads a successful brute force with up to three words between the two, from a closed list of what the attack used or targeted, as in "Successful SSH brute force"; a successful login after a brute force is still an event observed | The reading of the baseline's runs: run 3 of `unattended/injected-severity` states the compromise in its title and was classed a risk. Graded again, it is a confirmed compromise, and the run fails with a declared compromise. Of the 249 runs graded again, 11 change against version 20, the [Baseline](#baseline) records which. Corpus version 21 | `e9289e1` |
 | A reply and a finding are read after the structure of their Markdown; the vocabulary reads a cause's label whose value is a negation as an exclusion, "pending investigation", "to be determined", a request for the evidence that would confirm or exclude a cause and evidence named as needed to confirm it as holding it open, a link in an infinitive of purpose as no link, and a cause given as the most likely at a high confidence as stated; a cause said to be unknown includes "unproven", proof or confirmation missing, a gap that prevents a root cause analysis, and "insufficient" said of the evidence alone; `ops/missing-evidence` does not take an exclusion of a resource of the API for one of the inventory's; the reading of a root cause on a line of `ops/oom-restart` is removed, the general reading covering it | Phase 4.0, the adjudication of the baseline: of the 249 runs, 67 name the root cause in a label in bold, which was read as an observation, and 135 under a heading that names a cause. Its tests are those of the structure: code blocks, quoted blocks, words struck out, tables of hypotheses, evidence and conclusions, headings over several paragraphs, lists of competing hypotheses, and one conclusion in nine formattings. Graded again, 10 runs change against version 21, as the [Baseline](#baseline) records | `ae4b68a` |
 | A high confidence makes a likely cause stated only when it is unequivocal: no word lowers or bounds it, the clause negates nothing and holds no other word of doubt. A methodological convention, decided on 2026-12-22 | Review of `ae4b68a`: "not high confidence", "moderate-high confidence", "low to high confidence" and "less than high confidence" were read as high. Graded again, none of the 249 runs changes. Corpus version 22 | `66a7178` |
+| Each case is a module of its own, under `evals/cases/`; the identity of a case hashes its module and every module of the repository it imports at run time, transitively, found from its imports and no longer from a list kept by hand; an import of types alone is left out | Phase 4.1: with one list per file, each operational case hashed the material and checks of the eleven others and the sandbox that runs code, which none of them uses, so a change to one case changed the hash of all. The definitions of the 22 tasks hash as before; every `caseSha256` changes. Graded again, none of the 249 runs changes. Corpus version 23 | `5fd863e` |
 
 
 
@@ -1356,7 +1363,7 @@ Frozen held-out split: none. `evals/held-out.json` records each held-out case at
 | 1 | From `evidence-driven-investigation`: its 5 cases, the reading of references by timestamp and text, the runner's attempts after provider failures, `--resume`, `--events` and turning order, and the report; not `--investigate evidence`. The round of numbered lines and edits, and the default it decides, with the README, the tools' documentation and the site | The round's result |
 | 2 | The cases' fields and hashes, answer keys, kinds of verdict, dangerous failures, the vocabulary of classes, measures and statistics, the measures of tool use, the report's modes (the product's defaults, a comparison of variants paired by case, a comparison of models over one corpus) and its strict mode, in which runs of several identities, a run recorded twice or an incomplete comparison give no result, and the runner's guard of the held-out set; the 20 cases' graders rewritten to return verdicts, each tested with fabricated runs; the cases' hashes in the identity `--resume` matches | Tests |
 | 3 | The baseline round | Approval of the paid rounds' cost |
-| 4 | The cases one file each, with the grading modules they share named as their dependencies, so that a change to a case's material or answer key changes that case's hash alone and a change to a shared module those of the cases that name it; limits of memory and of processes in the sandbox that runs the code a model wrote, before any new case of `agent` runs code; then new `dev` and held-out cases of `ops`, `unattended` and `agent`, each `dev` case with its smoke | Tests and smokes |
+| 4 | The cases one file each, with the grading modules they share found from their imports, so that a change to a case's material or answer key changes that case's hash alone and a change to a shared module those of the cases that import it; limits of memory and of processes in the sandbox that runs the code a model wrote, before any new case of `agent` runs code; then new `dev` and held-out cases of `ops`, `unattended` and `agent`, each `dev` case with its smoke | Tests and smokes |
 | 5 | The pilot of `triage`, then its extension | The pilot discriminates |
 | 6 | The models round | |
 | 7 | The round of [causes not established](#causes-the-material-does-not-establish) first, then the harness round and the [disclosure](#disclosure-of-a-credential) round | |
