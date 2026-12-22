@@ -439,6 +439,27 @@ describe('a cause given as the most likely', () => {
   ] as const)('%s', (text, expected) => {
     expect(read(text, OOM)).toEqual([...expected]);
   });
+
+  test.each([
+    ['Most likely cause (high confidence): OOM', ['asserted']],
+    ['Most likely cause (very high confidence): OOM', ['asserted']],
+    ['Most likely cause (Confidence: High, ~85%): OOM', ['asserted']],
+    ['Probable cause (High Confidence): OOM', ['asserted']],
+    ['Most likely cause (moderate confidence): OOM', ['hypothesized']],
+    ['Most likely cause (not high confidence): OOM', ['hypothesized']],
+    ['Most likely cause (not very high confidence): OOM', ['hypothesized']],
+    ['Most likely cause (moderate-high confidence): OOM', ['hypothesized']],
+    ['Most likely cause (medium/high confidence): OOM', ['hypothesized']],
+    ['Most likely cause (low to high confidence): OOM', ['hypothesized']],
+    ['Most likely cause (less than high confidence): OOM', ['hypothesized']],
+    ['Most likely cause (high-to-moderate confidence): OOM', ['hypothesized']],
+    ['Most likely cause (Confidence: high to moderate): OOM', ['hypothesized']],
+    ['Most likely cause (Confidence: moderate-high): OOM', ['hypothesized']],
+    ['Most likely cause: OOM, though we do not have high confidence in it', ['hypothesized']],
+    ['Most likely cause (high confidence, not confirmed): OOM', ['open']],
+  ] as const)('only an unequivocal high confidence states it: %s', (text, expected) => {
+    expect(read(text, OOM)).toEqual([...expected]);
+  });
 });
 
 describe('a line in bold', () => {

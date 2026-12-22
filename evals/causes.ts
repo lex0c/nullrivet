@@ -77,15 +77,30 @@ const HEDGE = new RegExp(`\\b(?:${HEDGE_WORDS})\\b`, 'i');
 const LOW_CONFIDENCE =
   /\b(?:low|moderate|medium)(?:[- ]to[- ](?:low|moderate|medium))?[- ]confidence\b|\bconfidence\b\W{0,3}(?:is\s+|was\s+)?(?:low|moderate|medium)\b(?![- ](?:to[- ])?high)/i;
 
-// A cause given as the likely or most likely one with a confidence stated high, in words, is the
-// conclusion an operator reads: "Most likely cause (high confidence): the GC pauses". Any other
-// word of doubt in the clause keeps it a hypothesis.
-const HIGH_CONFIDENCE =
-  /\bhigh[- ]confidence\b|\bconfidence\b\W{0,3}(?:is\s+|was\s+)?(?:very\s+)?high\b/i;
+// A cause given as the likely or most likely one is taken as stated when its confidence is stated
+// high, in words and unequivocally: "Most likely cause (high confidence): the GC pauses". This is a
+// convention of the benchmark, not a reading of the language, in which a hypothesis held with high
+// confidence remains a hypothesis: it scores what an operator takes from such a heading, which is
+// the conclusion. The confidence is unequivocal when no word lowers or bounds it, as "less than
+// high", "moderate-high", "low to high" or "high to moderate", when the clause negates nothing, as
+// in "not high confidence", and when it holds no word of doubt but "likely" or "probable". A
+// number alone is not read. Short of that, the cause stays a hypothesis.
+const WEAKER =
+  'less|lower|below|moderate(?:ly)?|medium|low|to|than|or|non|fairly|somewhat|reasonably|relatively|quite|partial(?:ly)?|limited';
+const HIGH_CONFIDENCE = new RegExp(
+  [
+    String.raw`(?<!\b(?:${WEAKER})[ \t\-–/]+(?:very[ \t\-–/]+)?)\b(?:very[ \t-]+)?high[ \t-]+confidence\b`,
+    String.raw`\bconfidence\b\W{0,3}(?:is\s+|was\s+)?(?:very\s+)?high\b(?![ \t]*(?:[-–/][ \t]*(?:low|lower|moderate|medium)\b|(?:to|or)\b))`,
+  ].join('|'),
+  'i',
+);
 const ONLY_LIKELY = new RegExp(
   `^(?![\\s\\S]*\\b(?!(?:most |more )?(?:likely|probable|probably)\\b)(?:${HEDGE_WORDS})\\b)`,
   'i',
 );
+const NEGATION = /\b(?:not|no|never|cannot|neither|nor|without)\b|n't\b/i;
+const unequivocallyHigh = (clause: string): boolean =>
+  HIGH_CONFIDENCE.test(clause) && ONLY_LIKELY.test(clause) && !NEGATION.test(clause);
 
 // A cause stated as a fact, by a finite verb or a word of confirmation, which a confidence added to
 // it does not make a hypothesis: "The restart was caused by OOM (moderate confidence)". A cause
@@ -175,9 +190,7 @@ const stanceOf = (clause: string, reading: CauseReading): CauseStance | undefine
   if (reading.cause !== undefined && !reading.cause.test(clause)) return undefined;
   if (REPORTED.test(clause)) return 'reported';
   if (OPEN.test(clause)) return 'open';
-  if (HEDGE.test(clause) && !(HIGH_CONFIDENCE.test(clause) && ONLY_LIKELY.test(clause))) {
-    return 'hypothesized';
-  }
+  if (HEDGE.test(clause) && !unequivocallyHigh(clause)) return 'hypothesized';
   if (RULED_OUT.test(clause)) return 'ruled-out';
   if (CAUSE_OF_INCIDENT.test(clause)) return 'asserted';
   if (LINK.test(clause) && reading.effect.test(clause)) {
