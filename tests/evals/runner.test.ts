@@ -160,7 +160,14 @@ describe('an evaluation of the runner', () => {
 
   test('stopped, resumed, graded again and read strictly, gives the runs of its plan', async () => {
     const first = start('evals/run.ts', RUNNER);
-    await blocked;
+    // A runner that ends before its second run, such as one whose CLI cannot start, never blocks:
+    // its output says why, instead of a timeout.
+    const ended = await Promise.race([blocked.then(() => undefined), first.done]);
+    if (ended !== undefined) {
+      throw new Error(
+        `the runner ended before its second run, exit code ${ended.code}, signal ${ended.signal}:\n${ended.stdout}${ended.stderr}`,
+      );
+    }
     process.kill(-(first.child.pid ?? 0), 'SIGKILL');
     expect((await first.done).signal).toBe('SIGKILL');
     release?.();
