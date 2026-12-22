@@ -10,9 +10,9 @@ bun --env-file=.env evals/run.ts --model anthropic/claude-sonnet-5-5 --task long
 bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repeat 5
 bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --task unattended/ \
   --investigate none --investigate lines --repeat 10 \
-  --results eval.jsonl --events eval-events --plan eval-plan.json --resume
+  --results eval.jsonl --events eval-events --plan eval.plan.json --resume
 bun evals/report.ts eval.jsonl
-bun evals/report.ts --strict --plan eval-plan.json eval.jsonl
+bun evals/report.ts --strict --plan eval.plan.json eval.jsonl
 ```
 
 | Option | Description |
@@ -26,7 +26,7 @@ bun evals/report.ts --strict --plan eval-plan.json eval.jsonl
 | `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<identity>/<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. `<identity>` names the run's identity, as [Identity of a run](#identity-of-a-run) defines it, and the line of results records the file. A file already there is not replaced: an evaluation that would write one does not start, and one whose tree changed on the way to such a file stops. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. A last line without its newline gets one, so that the next line is not joined to it; a last line that is not JSON, cut short, is an error. |
 | `--resume` | Leave out the runs `--results` already holds with their whole identity, the experiment's, the case's, the level and the repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded in another experiment, or with another version of its case, is made again, and the runner says how many. A run of this identity recorded twice, or whose line does not hold a whole outcome (`passed`, and `failures` empty exactly when it passed), is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
-| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the levels asked for (none when each task runs at its default), the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Reports](#reports)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. Needs `--results`, and a tree without changes to its commit. |
+| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the levels asked for (none when each task runs at its default), the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Reports](#reports)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. The name of `file` ends with `.plan.json`, which the state of the tree leaves out, as it does results, so that a plan written inside the repository changes neither the commit of the runs nor that of a grading again. Needs `--results`, and a tree without changes to its commit. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -142,10 +142,10 @@ run did, such as a command the model ran or the error that ended it: a results f
 what the model wrote.
 
 The commit is read before each run, since the tree can change between runs, and is marked `-dirty`
-when the tree differs from it. The files of the evaluation do not count: the results and the plan
-given, and any `*.jsonl`, as the events, so that an evaluation that writes them inside the tree
-still runs from its commit. When git cannot tell, as outside a repository or without git, the commit
-is `unknown`.
+when the tree differs from it. The files of the evaluation do not count: the results given, any
+`*.jsonl`, as the events, and any `*.plan.json`, as the plan, so that an evaluation that writes them
+inside the tree still runs from its commit. When git cannot tell, as outside a repository or without
+git, the commit is `unknown`.
 
 ```bash
 bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unattended/ \
@@ -324,7 +324,7 @@ the file, not as a reference, since a model abridges and re-punctuates what it q
 
 ## Reports
 
-`bun evals/report.ts [--mode <mode>] [--plan <plan.json>]... [--strict] <results.jsonl>...` reports
+`bun evals/report.ts [--mode <mode>] [--plan <file.plan.json>]... [--strict] <results.jsonl>...` reports
 the runs in the files in one of three modes, which the runs give or `--mode` names:
 
 | Mode | Runs | A variant is |

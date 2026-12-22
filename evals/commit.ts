@@ -3,9 +3,10 @@ import { isAbsolute, relative, resolve } from 'node:path';
 // The commit of the tree the CLI and the graders come from, marked when the tree differs from it: a
 // result is reproduced from that tree, not from the commit alone. The runner reads it before each
 // run, as the tree may change between two of them. The files of an evaluation are data, not code:
-// those given, its results and its plan, and any *.jsonl, as its events, do not count, so that an
-// evaluation that writes them inside the tree still runs from its commit. 'unknown' when git cannot
-// tell. `dir` is where git is asked, by default the tree of the evaluation tooling.
+// those given, such as its results, any *.jsonl, as its events, and any *.plan.json, as its plan,
+// do not count, so that an evaluation that writes them inside the tree still runs from its commit,
+// and a grading again, which is given no plan, reads that tree as its commit too. 'unknown' when
+// git cannot tell. `dir` is where git is asked, by default the tree of the evaluation tooling.
 export const commitOf = (
   data: readonly (string | undefined)[],
   dir: string = import.meta.dir,
@@ -33,6 +34,7 @@ export const commitOf = (
     '--',
     ':/',
     ':(top,glob,exclude)**/*.jsonl',
+    ':(top,glob,exclude)**/*.plan.json',
     ...excluded,
   );
   if (status === null) return 'unknown';

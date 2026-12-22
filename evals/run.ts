@@ -19,7 +19,7 @@ import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
 import { runIsolated } from './isolated.ts';
 import { modelRequestsOf, toolUseOf } from './measures.ts';
-import { type Plan, planAction } from './plan.ts';
+import { PLAN_SUFFIX, type Plan, planAction } from './plan.ts';
 import { providerRecord } from './provider-settings.ts';
 import { expectedClassesOf } from './results.ts';
 import {
@@ -109,6 +109,19 @@ if (values.results !== undefined) {
 if (values.resume === true && values.results === undefined) {
   console.error('--resume needs --results, whose runs it leaves out');
   process.exit(2);
+}
+if (values.plan !== undefined) {
+  if (values.results === undefined) {
+    console.error('--plan needs --results, whose runs it plans');
+    process.exit(2);
+  }
+  // A grading again is not given the plan: only its name leaves it out of the state of the tree.
+  if (!values.plan.endsWith(PLAN_SUFFIX)) {
+    console.error(
+      `--plan needs a file whose name ends with ${PLAN_SUFFIX}, which the state of the tree leaves out as data: got '${values.plan}'`,
+    );
+    process.exit(2);
+  }
 }
 if (values.events !== undefined) {
   // A file of this check's own, so that a file already in the directory is left as it is.
@@ -537,10 +550,6 @@ if (values.events !== undefined) {
 // The plan of the evaluation, written before its first run, which a strict report reads its results
 // against: a plan already written is that of the evaluation it resumes, and must be this one.
 if (values.plan !== undefined) {
-  if (values.results === undefined) {
-    console.error('--plan needs --results, whose runs it plans');
-    process.exit(2);
-  }
   if (startCommit === 'unknown' || startCommit.endsWith('-dirty')) {
     console.error(
       `--plan needs a tree that git reads as its commit, without changes: the commit is ${startCommit}`,

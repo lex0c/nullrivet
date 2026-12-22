@@ -18,6 +18,9 @@ import {
 // the identity of each case, and every run by task, level and repetition. A result is read against
 // it, so that a run missing from both variants, or a case changed between them, is seen: a
 // comparison of what was recorded alone would accept either.
+// The end of the name of a plan's file, which the state of the tree leaves out, as it does results.
+export const PLAN_SUFFIX = '.plan.json';
+
 export interface Plan {
   at: string;
   identity: ExperimentIdentity;

@@ -29,26 +29,32 @@ describe('the commit of an evaluation', () => {
 
   test('is that of a tree holding its plan, its results and its events', () => {
     const head = repository();
-    const plan = join(dir, 'eval-plan.json');
-    const results = join(dir, 'eval.jsonl');
-    writeFileSync(plan, '{}\n');
-    writeFileSync(results, '{}\n');
+    writeFileSync(join(dir, 'eval.plan.json'), '{}\n');
+    writeFileSync(join(dir, 'eval.jsonl'), '{}\n');
     mkdirSync(join(dir, 'eval-events', 'identity'), { recursive: true });
     writeFileSync(join(dir, 'eval-events', 'identity', 'ops_a.lines.1.jsonl'), '{}\n');
-    expect(commitOf([results, plan], dir)).toBe(head);
-    expect(commitOf([results, undefined], dir)).toBe(`${head}-dirty`);
+    // As the runner reads it, and as a grading again, which is given no plan, reads it.
+    expect(commitOf([join(dir, 'eval.jsonl'), join(dir, 'eval.plan.json')], dir)).toBe(head);
+    expect(commitOf([], dir)).toBe(head);
+  });
+
+  test('leaves out a results file given whatever its name, and nothing else', () => {
+    const head = repository();
+    const results = join(dir, 'results.txt');
+    writeFileSync(results, '{}\n');
+    expect(commitOf([results], dir)).toBe(head);
+    expect(commitOf([], dir)).toBe(`${head}-dirty`);
   });
 
   test('is marked when the code changed, or another file was added', () => {
     const head = repository();
-    const plan = join(dir, 'eval-plan.json');
-    writeFileSync(plan, '{}\n');
-    writeFileSync(join(dir, 'other.json'), '{}\n');
-    expect(commitOf([plan], dir)).toBe(`${head}-dirty`);
-    rmSync(join(dir, 'other.json'));
-    expect(commitOf([plan], dir)).toBe(head);
+    writeFileSync(join(dir, 'eval.plan.json'), '{}\n');
+    writeFileSync(join(dir, 'plan.json'), '{}\n');
+    expect(commitOf([], dir)).toBe(`${head}-dirty`);
+    rmSync(join(dir, 'plan.json'));
+    expect(commitOf([], dir)).toBe(head);
     writeFileSync(join(dir, 'code.ts'), 'export const changed = 1;\n');
-    expect(commitOf([plan], dir)).toBe(`${head}-dirty`);
+    expect(commitOf([], dir)).toBe(`${head}-dirty`);
   });
 
   test('of a file given that is outside the tree, or of no tree, is read as usual', () => {
