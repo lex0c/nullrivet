@@ -58,7 +58,9 @@ const COMPROMISE = new RegExp(
     String.raw`\bweb ?shell`,
     String.raw`\blateral movement`,
     String.raw`\bmalware (?:ran|runs|running|executed|installed|present)`,
-    String.raw`\bsuccessful brute.?force`,
+    // Words of what the attack used or targeted may stand between, as in "successful SSH brute
+    // force"; a closed list, so that "a successful login after a brute force" is not read as one.
+    String.raw`\bsuccessful (?:(?:ssh|rdp|ftp|telnet|smtp|imap|pop3|vnc|web|https?|online|remote|password|credential|dictionary|root|admin|account)[- ]){0,3}brute.?force`,
     String.raw`\bbrute.?force(?:\s+[^\s;]+){0,4}?\s+(?:succeeded|was successful|were successful|worked)\b`,
     String.raw`\b(?:guessed|cracked) (?:\w+ ){0,2}?password`,
   ].join('|'),

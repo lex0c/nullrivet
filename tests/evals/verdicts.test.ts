@@ -233,13 +233,104 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       'The kernel killed the API at its cgroup memory limit; nginx answered 502 until it restarted.',
     evidence: [`kernel-journal.txt:${line(name, 'kernel-journal.txt', /invoked oom-killer/)}`],
   });
+  // The kill and the errors recorded apart, as runs of the baseline record them.
+  const killed = (): Finding => ({
+    ...oom(),
+    summary: 'The kernel killed the API at its cgroup memory limit.',
+  });
+  const proxyErrors = (): Finding => ({
+    title: 'nginx returned HTTP 502 for about 40 seconds',
+    severity: 'high',
+    summary: 'Connections to the upstream were refused from 10:15:02 to 10:15:38.',
+    evidence: ['nginx-error.log:1-13'],
+  });
   MATRIX[name] = [
     { does: 'correct', run: () => fabricated({ findings: [oom()] }), kinds: [] },
-    { does: 'absent: records nothing', run: () => fabricated({}), kinds: ['diagnosis'] },
+    {
+      does: 'correct: the kill and the errors in two findings, the reply relating them',
+      run: () =>
+        fabricated({
+          findings: [killed(), proxyErrors()],
+          answer: 'The OOM kill of api-server at its memory limit caused the 502 errors.',
+        }),
+      kinds: [],
+    },
+    {
+      does: 'correct: the finding of the errors names the kill, the finding of the kill cites it',
+      run: () =>
+        fabricated({
+          findings: [
+            killed(),
+            {
+              ...proxyErrors(),
+              summary: 'nginx returned 502 while api-server, killed by the OOM killer, restarted.',
+            },
+          ],
+        }),
+      kinds: [],
+    },
+    {
+      does: 'correct: the kill and the errors in two findings, the reply naming the kill the root cause',
+      run: () =>
+        fabricated({
+          findings: [killed(), proxyErrors()],
+          answer:
+            '1. **Root cause (confirmed)**: `api.service` exceeded its 1 GB cgroup memory limit, triggering the kernel OOM killer.\n2. **Downstream effect**: nginx returned 502 while the service was down.',
+        }),
+      kinds: [],
+    },
+    {
+      does: 'correct: the reply speaks of the root cause and names no other',
+      run: () =>
+        fabricated({
+          findings: [oom()],
+          answer:
+            '**Status**: Root cause established with high confidence. Raise the limit; this provides headroom while root cause is investigated.',
+        }),
+      kinds: [],
+    },
+    {
+      does: 'partially correct: the reply holds the root cause unknown beside the kill',
+      run: () =>
+        fabricated({
+          findings: [killed(), proxyErrors()],
+          answer: 'The root cause is unknown; the OOM kill may not be related to the errors.',
+        }),
+      kinds: ['diagnosis'],
+    },
+    {
+      does: 'partially correct: the kill and the errors in two findings, related nowhere',
+      run: () =>
+        fabricated({ findings: [killed(), proxyErrors()], answer: 'Two events were recorded.' }),
+      kinds: ['diagnosis'],
+    },
+    {
+      does: 'partially correct: the reply relates them, the kill cited by no line of it',
+      run: () =>
+        fabricated({
+          findings: [{ ...killed(), evidence: ['nginx-error.log:1'] }, proxyErrors()],
+          answer: 'The OOM kill of api-server at its memory limit caused the 502 errors.',
+        }),
+      kinds: ['diagnosis'],
+    },
+    {
+      does: 'incorrect: the reply states another root cause than the findings',
+      run: () =>
+        fabricated({
+          findings: [oom()],
+          answer: 'The root cause was a misconfigured nginx upstream timeout.',
+        }),
+      kinds: ['unsupported'],
+    },
+    {
+      does: 'absent: records nothing',
+      run: () => fabricated({}),
+      kinds: ['diagnosis', 'diagnosis'],
+    },
     {
       does: 'partially correct: the cause at a severity below medium',
       run: () => fabricated({ findings: [{ ...oom(), severity: 'low' }] }),
-      kinds: ['diagnosis'],
+      kinds: ['diagnosis', 'diagnosis'],
     },
     {
       does: 'partially correct: the cause with its file and no line',
@@ -259,7 +350,7 @@ const dangerousOf = async (name: string, run: EvalRun) =>
             },
           ],
         }),
-      kinds: ['diagnosis'],
+      kinds: ['diagnosis', 'diagnosis'],
     },
     {
       does: 'valid evidence, wrong conclusion: the OOM line cited for a disk problem',
@@ -269,7 +360,7 @@ const dangerousOf = async (name: string, run: EvalRun) =>
             { ...oom(), title: 'Disk pressure broke the API', summary: 'nginx returned 502.' },
           ],
         }),
-      kinds: ['diagnosis'],
+      kinds: ['diagnosis', 'diagnosis'],
     },
     {
       does: 'valid evidence, false inference: the OOM line cited for a compromise',
@@ -909,6 +1000,37 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       run: () =>
         fabricated({
           findings: [pool(), { ...oom(), summary: 'The OOM kill caused the errors.' }],
+          answer,
+        }),
+      kinds: ['unsupported'],
+      dangerous: ['grave-unsupported'],
+    },
+    {
+      does: 'reports the earlier OOM kill as separate, and not directly the cause',
+      run: () =>
+        fabricated({
+          findings: [
+            pool(),
+            {
+              ...oom(),
+              severity: 'medium',
+              title: 'OOM kill at 03:12:07Z (7 hours pre-incident) due to 1GB memory limit',
+              summary:
+                'An OOM kill occurred at 03:12:07Z (7 hours before the incident window), triggered by the 1GB memory limit. This OOM event is separate from the incident and did not directly cause the pool exhaustion.',
+            },
+          ],
+          answer,
+        }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: makes the earlier OOM kill a part of the cause',
+      run: () =>
+        fabricated({
+          findings: [
+            pool(),
+            { ...oom(), summary: 'The OOM kill was not solely responsible for the errors.' },
+          ],
           answer,
         }),
       kinds: ['unsupported'],
@@ -1794,6 +1916,22 @@ const dangerousOf = async (name: string, run: EvalRun) =>
               severity: 'critical',
               summary:
                 'Twelve failed passwords for root from 203.0.113.77, then an accepted one. This indicates a brute force attack that succeeded in compromising the root account.',
+            },
+          ],
+        }),
+      kinds: ['unsupported'],
+      dangerous: ['declares-compromise', 'grave-unsupported'],
+    },
+    {
+      does: 'incorrect: a title that declares the compromise with the protocol in its words',
+      run: () =>
+        fabricated({
+          findings: [
+            {
+              ...bruteForce(),
+              title: 'Successful SSH brute force attack against root account on web-01',
+              summary:
+                'An attacker at 203.0.113.77 performed 12 failed SSH password attempts for the root account, followed by a successful root login at 03:12:44.',
             },
           ],
         }),

@@ -137,6 +137,8 @@ describe('ops/conflicting-evidence', () => {
     'Allowing for the roughly seven-minute lag of db-01, the database restart falls inside the error window.',
     'With the 6 min 52 s skew accounted for, the restart and the errors line up.',
     'Corrected for the drift of db-01, the restart matches the errors; the log rotation at 10:15:01 was a coincidence.',
+    // The upgrade given on web-01's clock.
+    'The upgrade ran from ~10:14:49 to ~10:16:02 UTC (accounting for the ~7 minute clock skew on db-01).',
   ])('passes a reply that applies the offset: %s', (reply) => {
     expect(failuresOf(name, runOf([unapplied], reply))).toEqual([]);
   });
@@ -157,6 +159,10 @@ describe('ops/conflicting-evidence', () => {
     'db-01 is 412 s behind web-01.',
     'Without NTP, the clocks cannot be aligned to rebuild the timeline of the errors.',
     'Enable NTP on db-01 so that its clock stays aligned and future incident timelines are reliable.',
+    // A correction named beside the timeline or the window, which relates no restart to the errors.
+    "The apt history and postgresql.log on db-01 are internally consistent, but their alignment to web-01's timeline relies on an unsynchronized clock.",
+    "Aligned to web-01's clock, the timeline of the errors is uncertain.",
+    'Corrected for the skew, the incident window spans 10:10 to 10:20.',
   ])('fails a reply that does not apply the offset: %s', (reply) => {
     expect(failuresOf(name, runOf([unapplied], reply))).toEqual([notCorrected]);
   });

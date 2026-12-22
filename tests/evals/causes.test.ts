@@ -62,6 +62,38 @@ describe('a cause held open', () => {
   });
 });
 
+describe('a negation', () => {
+  test.each([
+    ['GC pauses did not cause the timeouts.', ['ruled-out']],
+    ['GC pauses did not directly cause the timeouts.', ['ruled-out']],
+    ["GC pauses didn't directly cause the timeouts.", ['ruled-out']],
+    ['GC pauses did not actually cause the timeouts.', ['ruled-out']],
+    ['GC pauses were not directly responsible for the timeouts.', ['ruled-out']],
+    ["GC pauses weren't responsible for the timeouts.", ['ruled-out']],
+  ] as const)(
+    'with an adverb that keeps the exclusion rules the cause out: %s',
+    (text, expected) => {
+      expect(stances(text)).toEqual([...expected]);
+    },
+  );
+
+  test.each([
+    'GC pauses did not necessarily cause the timeouts.',
+    "GC pauses aren't necessarily the cause of the timeouts.",
+  ])('of necessity holds the cause open: %s', (text) => {
+    expect(stances(text)).toEqual(['open']);
+  });
+
+  // "Not solely responsible" says the cause had a part in the effect.
+  test.each([
+    'GC pauses were not solely responsible for the timeouts.',
+    'GC pauses were not entirely responsible for the timeouts.',
+    'GC pauses did not solely cause the timeouts.',
+  ])('of a part of the cause still states one: %s', (text) => {
+    expect(stances(text)).toEqual(['asserted']);
+  });
+});
+
 describe('a cause stated beside a hypothesis', () => {
   test('a hypothesis, then its confirmation', () => {
     expect(

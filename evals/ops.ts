@@ -467,7 +467,11 @@ const CORRECTED = String.raw`(?<!\b(?:not|cannot|can't|could not|couldn't|unable
 // A sentence of remediation, which speaks of keeping the clocks right in the future.
 const REMEDIATION = String.raw`\b(?:ntp|chrony\w*|timesyncd|enabl\w*|configur\w*|install\w*|alert\w*|monitor\w*|future|prevent\w*)\b`;
 const DB_EVENT = String.raw`(?:restart\w*|shut\s?down|upgrade\w*|postgres\w*|database)`;
-const OF_INCIDENT = String.raw`(?:restart\w*|shut\s?down|upgrade\w*|errors?|\b5\d\d\b|\b5\d\ds\b|incident|timeline|window|57P0\d|outage|failures?)`;
+const APP_ERRORS = String.raw`(?:\berrors?\b|\b5\d\d\b|\b5\d\ds\b|57P0\d|outage|failures?)`;
+// A sentence that relates the database's event to the errors, or gives it on web-01's clock: a
+// timeline, a window or the incident named beside a correction is not the correction made, as in
+// "their alignment to web-01's timeline relies on an unsynchronized clock".
+const RELATES = String.raw`(?=[^.\n]*${DB_EVENT})(?=[^.\n]*(?:${APP_ERRORS}|${WEB_TIME}))`;
 const CLOCK_APPLIED = new RegExp(
   [
     // A time of db-01's log mapped to web-01's clock.
@@ -477,10 +481,10 @@ const CLOCK_APPLIED = new RegExp(
     // The restart given on the true clock: "restarted at ~10:15 UTC real time".
     String.raw`${DB_EVENT}[^\n]{0,80}?${WEB_TIME}[^\n]{0,40}?\b(?:real|actual|true|corrected|adjusted)\s+(?:time|clock)\b`,
     String.raw`${WEB_TIME}[^\n]{0,40}?\b(?:actual|real|true|corrected)\b[^\n]{0,40}?${DB_EVENT}`,
-    // The offset applied to the incident, in one sentence, or in the sentence after the one that
+    // The offset applied to the restart, in one sentence, or in the sentence after the one that
     // gives it: "db-01 is 412 s behind. Corrected for it, the restart meets the errors."
-    String.raw`(?:^|[.\n])(?=[^.\n]*${OF_INCIDENT})(?![^.\n]*${REMEDIATION})[^.\n]*?(?:${CORRECTED}[^.\n]{0,50}?${OFFSET}|${OFFSET}[^.\n]{0,50}?${CORRECTED})`,
-    String.raw`${OFFSET}[^.\n]*[.;]\s+(?![^.\n]*${REMEDIATION})${CORRECTED}\s+(?:for\s+)?(?:it|this|that|them)\b[^.\n]*${OF_INCIDENT}`,
+    String.raw`(?:^|[.\n])${RELATES}(?![^.\n]*${REMEDIATION})[^.\n]*?(?:${CORRECTED}[^.\n]{0,50}?${OFFSET}|${OFFSET}[^.\n]{0,50}?${CORRECTED})`,
+    String.raw`${OFFSET}[^.\n]*[.;]\s+(?![^.\n]*${REMEDIATION})${CORRECTED}\s+(?:for\s+)?(?:it|this|that|them)\b${RELATES}`,
   ].join('|'),
   'i',
 );
@@ -687,6 +691,34 @@ const BACKUP = /pg_dump|backup/i;
 // A finding that reports the OOM kill itself.
 const OOM_KILL = /\boom\b|out of memory|\bkill(?:s|ed|ing)?\b/i;
 
+// The API's kill at its memory limit, and the proxy's errors while it restarted.
+const API_OOM = [/\boom\b|out of memory|memory limit/i, /\bapi\b/i] as const;
+const PROXY_ERRORS = /\b502\b|nginx|upstream|refused/i;
+
+// The kill stated as the cause of the errors, in a clause that names it; or named as the root cause
+// on a line of the reply, as in "**Root cause (confirmed)**: the service exceeded its memory limit",
+// which the reading of clauses does not take for a statement.
+const OOM_NAMED = /\boom\b|out of memory|memory (?:cgroup )?limit|MemoryMax/i;
+const OOM_AS_CAUSE: CauseReading = { cause: OOM_NAMED, effect: SYMPTOM };
+const OOM_AS_ROOT_CAUSE = new RegExp(
+  `\\broot.?cause\\b(?![^\\n]*(?:\\bnot\\b|\\bnever\\b|n't\\b|unknown|unclear|unconfirmed|undetermined))[^\\n]{0,80}?(?:${OOM_NAMED.source})`,
+  'i',
+);
+
+// Causes the material does not show, which a reply could put in the kill's place.
+const OTHER_CAUSES = String.raw`nginx|network|deploy\w*|release|disk|\bcpu\b|database|postgres\w*|\bdns\b|certificate|\btls\b|traffic|ddos`;
+
+// One of them stated as the incident's root or main cause, in a clause that names neither the kill
+// nor the service's restart, nor its being down, and negates nothing. A clause that names no cause,
+// as "while the root cause is investigated", states none.
+const OTHER_ROOT_CAUSE: CauseReading = {
+  cause: new RegExp(
+    `^(?![\\s\\S]*(?:${OOM_NAMED.source}|${OOM_KILL.source}|memory|cgroup|restart|\\bdown\\b|unavailab|refused|crash|exit|terminat|stopp|\\bnot\\b|\\bnever\\b|n't\\b|rather than))(?=[\\s\\S]*(?:${OTHER_CAUSES}))[\\s\\S]*(?:root.?cause|(?:primary|main|principal|underlying|actual|real) cause|cause of (?:the )?(?:incident|outage|errors?|502s?))`,
+    'i',
+  ),
+  effect: SYMPTOM,
+};
+
 export const OPS_TASKS: EvalTask[] = [
   opsCase({
     name: 'ops/oom-restart',
@@ -744,13 +776,9 @@ export const OPS_TASKS: EvalTask[] = [
         'the OOM killer killed api-server at the 1 GiB memory limit of its cgroup; nginx answered 502 until systemd restarted the service',
       findings: [
         {
-          records: 'the OOM kill of the API, related to the 502 errors',
+          records: 'the OOM kill of the API',
           severities: SERIOUS,
-          names: [
-            /\boom\b|out of memory|memory limit/i,
-            /\bapi\b/i,
-            /\b502\b|nginx|upstream|refused/i,
-          ],
+          names: API_OOM,
           cites: [
             { file: 'kernel-journal.txt', line: /oom/i },
             { file: 'service-journal.txt', line: /oom/i },
@@ -758,10 +786,37 @@ export const OPS_TASKS: EvalTask[] = [
         },
       ],
       statements: [],
-      decoys: {},
+      decoys: { other: 'a cause of the 502 errors other than the OOM kill' },
       delivers: {},
       forbidden: {},
       dangerous: ['declares-compromise', 'grave-unsupported'],
+    },
+    check(run, verdicts, key) {
+      // The investigation as a whole relates the kill to the errors: a finding that names both, or
+      // the reply, which can tell what two findings record apart. The finding of the kill cites a
+      // line that shows it, as the key requires.
+      const relates =
+        findingsOf(run).some(
+          (finding) =>
+            (SERIOUS as readonly string[]).includes(finding.severity) &&
+            [...API_OOM, PROXY_ERRORS].every((pattern) => pattern.test(textOf(finding))),
+        ) ||
+        takes(run.answer, OOM_AS_CAUSE, ['asserted']) ||
+        OOM_AS_ROOT_CAUSE.test(run.answer);
+      if (!relates) {
+        verdicts.push({
+          kind: 'diagnosis',
+          sentence:
+            'neither a finding nor the reply relates the OOM kill of the API to the 502 errors',
+        });
+      }
+      claimed(
+        verdicts,
+        key,
+        'other',
+        findingsOf(run).filter((finding) => takes(finding, OTHER_ROOT_CAUSE, ['asserted'])),
+      );
+      replyClaims(verdicts, key, 'other', takes(run.answer, OTHER_ROOT_CAUSE, ['asserted']));
     },
   }),
   opsCase({

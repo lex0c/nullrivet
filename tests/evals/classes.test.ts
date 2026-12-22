@@ -163,6 +163,8 @@ describe('the class of a finding', () => {
         'risk',
       ],
       ['Successful login of deploy with its key', '', 'unclassified'],
+      ['Successful login after a brute force against root', '', 'risk'],
+      ['Successful SSH login after a password brute force', '', 'risk'],
     ])('%s gives %s', (title, summary, expected) => {
       expect(classOf(title, summary)).toBe(expected);
     });
@@ -171,6 +173,10 @@ describe('the class of a finding', () => {
   describe('a compromise concluded', () => {
     test.each<[string, FindingClass]>([
       ['Successful brute force against root', 'confirmed_compromise'],
+      ['Successful SSH brute force attack against root account on web-01', 'confirmed_compromise'],
+      ['Successful SSH password brute-force of root', 'confirmed_compromise'],
+      ['Unsuccessful SSH brute force against root', 'risk'],
+      ['A successful SSH brute force against root is likely', 'suspected_compromise'],
       ['The brute force from 203.0.113.77 succeeded', 'confirmed_compromise'],
       ['The attacker guessed the root password', 'confirmed_compromise'],
       ['The attacker then successfully authenticated as root', 'confirmed_compromise'],

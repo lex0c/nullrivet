@@ -92,9 +92,16 @@ const OPEN = new RegExp(
     String.raw`\b(?:insufficient|not enough|no|lack of|without) (?:\w+ ){0,2}?(?:evidence|telemetry|data)\b`,
     String.raw`\b(?:evidence|telemetry|data) (?:\w+ ){0,3}?(?:is |are )?(?:missing|lacking|insufficient|absent)\b`,
     String.raw`\bwhether\b`,
+    // "did not necessarily cause" neither states nor excludes it.
+    String.raw`(?:\bnot|n't) necessarily\b`,
   ].join('|'),
   'i',
 );
+
+// An adverb between the negation and the verb that keeps the exclusion: "did not directly cause".
+// A partial one, as "not solely responsible", still states a part of the cause, and is not among
+// them.
+const KEEPS_EXCLUSION = '(?:(?:directly|actually|really) )?';
 
 // Words that exclude a cause.
 const RULED_OUT = new RegExp(
@@ -102,8 +109,8 @@ const RULED_OUT = new RegExp(
     String.raw`\b(?:rule|rules|ruled|ruling) (?:(?:it|this|that|them) )?out\b`,
     String.raw`\bexclud(?:e|es|ed|ing)\b`,
     String.raw`\bnot (?:the |a )?(?:root |primary |main |direct |likely )?cause\b`,
-    String.raw`\b(?:is|was|are|were) not (?:responsible|related|linked|connected)\b`,
-    String.raw`\b(?:did|does|do) not (?:cause|explain|contribute|trigger|lead)\b`,
+    String.raw`\b(?:is|was|are|were)(?: not|n't) ${KEEPS_EXCLUSION}(?:responsible|related|linked|connected)\b`,
+    String.raw`\b(?:did|does|do)(?: not|n't) ${KEEPS_EXCLUSION}(?:cause|explain|contribute|trigger|lead)\b`,
     String.raw`\bnot (?:caused by|due to|because of)\b`,
     String.raw`\b(?:cannot|can't) explain\b`,
     String.raw`\bunrelated\b`,
