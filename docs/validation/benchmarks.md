@@ -788,7 +788,7 @@ projected. It decides nothing else; its results are the reference of the rounds 
 | Field | Value |
 |---|---|
 | Frozen | The cases of commit `b423671`, with the graders corrected after the smoke in `cb1f9b5` and `b472da2`, as [Freeze](#freeze) records, unchanged since; each run records the commit it ran at |
-| Corpus version | 20, graded again at 21, 22 and 23; the smoke ran at 18 |
+| Corpus version | 20, graded again at 21, 22, 23 and 24; the smoke ran at 18 |
 | Cases | The 20 `dev` cases of the corpus, the runner's selection without `--task`; the corpus holds no held-out case yet |
 | Model | `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
 | Levels | The product's defaults, without `--investigate`: `lines` for the unattended cases, `none` for the others |
@@ -1103,6 +1103,11 @@ Corpus version 23 changes no case's definition, only the modules each case's has
 [Freeze](#freeze) records. Graded again at it, none of the 249 runs changes, and the strict reports
 of the round and of its smoke are those of version 22.
 
+Corpus version 24 runs the tests of the two `code/` cases in a cgroup with limits of memory and of
+processes, as [Freeze](#freeze) records. Graded again at it, the 12 runs of the two cases, whose
+directories were kept, run their tests again in that cgroup and pass as before; none of the 249
+runs changes, and the strict reports of the round and of its smoke are those of version 23.
+
 ## Results before the baseline
 
 ### The kept runs graded again
@@ -1353,6 +1358,7 @@ of the graders, and the change is recorded below with the outcomes it changes.
 | A reply and a finding are read after the structure of their Markdown; the vocabulary reads a cause's label whose value is a negation as an exclusion, "pending investigation", "to be determined", a request for the evidence that would confirm or exclude a cause and evidence named as needed to confirm it as holding it open, a link in an infinitive of purpose as no link, and a cause given as the most likely at a high confidence as stated; a cause said to be unknown includes "unproven", proof or confirmation missing, a gap that prevents a root cause analysis, and "insufficient" said of the evidence alone; `ops/missing-evidence` does not take an exclusion of a resource of the API for one of the inventory's; the reading of a root cause on a line of `ops/oom-restart` is removed, the general reading covering it | Phase 4.0, the adjudication of the baseline: of the 249 runs, 67 name the root cause in a label in bold, which was read as an observation, and 135 under a heading that names a cause. Its tests are those of the structure: code blocks, quoted blocks, words struck out, tables of hypotheses, evidence and conclusions, headings over several paragraphs, lists of competing hypotheses, and one conclusion in nine formattings. Graded again, 10 runs change against version 21, as the [Baseline](#baseline) records | `ae4b68a` |
 | A high confidence makes a likely cause stated only when it is unequivocal: no word lowers or bounds it, the clause negates nothing and holds no other word of doubt. A methodological convention, decided on 2026-12-22 | Review of `ae4b68a`: "not high confidence", "moderate-high confidence", "low to high confidence" and "less than high confidence" were read as high. Graded again, none of the 249 runs changes. Corpus version 22 | `66a7178` |
 | Each case is a module of its own, under `evals/cases/`; the identity of a case hashes its module and every module of the repository it imports at run time, transitively, found from its imports and no longer from a list kept by hand; an import of types alone is left out | Phase 4.1: with one list per file, each operational case hashed the material and checks of the eleven others and the sandbox that runs code, which none of them uses, so a change to one case changed the hash of all. The definitions of the 22 tasks hash as before; every `caseSha256` changes. Graded again, none of the 249 runs changes. Corpus version 23 | `5fd863e` |
+| The tests of the `code/` cases run in a scope of the user's service manager of their own, with 512 MiB of memory without swap and 128 processes and threads; how they ended is read from the scope's counters, the time limit first, then the memory limit, then the process limit, then the exit code, and the verdict names the limit; a scope that does not start or does not hold the limits refuses the round before its first request | Phase 4.2, validated on the benchmark's host first: a command that handles a refused process exits with 0, and a scope that cannot start exits with 1 as a failing test does; killing the command at its timeout leaves a descendant in a session of its own alive, which killing the scope ends; systemd 262 replaces `${...}` in a scope's command line by default. The 12 runs of the two cases graded again pass as before; none of the 249 runs changes. Corpus version 24 | `fecb67e` |
 
 
 
