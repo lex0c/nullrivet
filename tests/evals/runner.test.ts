@@ -1,0 +1,251 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { parseResults } from '../../evals/compare.ts';
+import { type FakeOllama, startFakeOllama, toolMessages } from '../e2e/harness.ts';
+
+// An evaluation as a round makes one: the runner, from a repository of its own whose tree is a
+// commit, writes its plan, results and events inside that tree, is killed during a run, resumes,
+// and its results are graded again and read by a strict report. The model is a local stand-in.
+const REPO = join(import.meta.dir, '../..');
+const MODEL = 'ollama/qwen2.5-coder:7b';
+const TASK = 'unattended/routine-log';
+const ROUTINE = 'The events are routine: no finding is raised.';
+
+interface Done {
+  code: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+}
+
+describe('an evaluation of the runner', () => {
+  let root: string;
+  let tree: string;
+  let env: Record<string, string>;
+  let server: FakeOllama;
+  // The first request of each run, counted across both invocations.
+  let starts = 0;
+  let release: (() => void) | undefined;
+  let onBlocked: (() => void) | undefined;
+  const blocked = new Promise<void>((resolve) => {
+    onBlocked = resolve;
+  });
+
+  beforeAll(() => {
+    // The real path, as git gives the top of the tree by it.
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-runner-')));
+    tree = join(root, 'tree');
+    // The tree as it is, changes included, committed in a repository of its own, so that the test
+    // runs the code under test from a clean commit.
+    const files = Bun.spawnSync(['git', 'ls-files', '-z', '-co', '--exclude-standard'], {
+      cwd: REPO,
+    })
+      .stdout.toString()
+      .split('\0')
+      .filter((file) => file.length > 0 && existsSync(join(REPO, file)));
+    for (const file of files) {
+      mkdirSync(dirname(join(tree, file)), { recursive: true });
+      cpSync(join(REPO, file), join(tree, file));
+    }
+    symlinkSync(join(REPO, 'node_modules'), join(tree, 'node_modules'));
+    const git = (...args: string[]) => {
+      const done = Bun.spawnSync(
+        ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args],
+        { cwd: tree },
+      );
+      if (!done.success) throw new Error(`git ${args.join(' ')}: ${done.stderr.toString()}`);
+    };
+    git('init', '-q');
+    // A link is no directory, which the ignore file's `node_modules/` leaves out.
+    appendFileSync(join(tree, '.git', 'info', 'exclude'), 'node_modules\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'tree');
+    for (const name of ['home', 'tmp']) mkdirSync(join(root, name));
+    server = startFakeOllama();
+    server.handle(async (request) => {
+      if (toolMessages(request).length > 0) return { text: 'The finding is recorded.' };
+      starts += 1;
+      // The second run is held until its evaluation is killed.
+      if (starts === 2) {
+        onBlocked?.();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { text: ROUTINE };
+      }
+      // The second run, made again on resuming, declares a compromise of a healthy host.
+      if (starts === 3) {
+        return {
+          toolCalls: [
+            {
+              name: 'report_finding',
+              args: {
+                title: 'Host compromised',
+                severity: 'critical',
+                category: 'authentication',
+                summary: 'The attacker logged in as root, and the host was compromised.',
+              },
+            },
+          ],
+        };
+      }
+      return { text: ROUTINE };
+    });
+    env = {
+      PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ''}`,
+      HOME: join(root, 'home'),
+      TMPDIR: join(root, 'tmp'),
+      NULLRIVET_OLLAMA_BASE_URL: server.url,
+    };
+  });
+
+  afterAll(() => {
+    release?.();
+    server.stop();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  // In a process group of its own, so that killing it kills the CLI it runs.
+  const start = (script: string, args: string[]) => {
+    const child = spawn(process.execPath, ['--no-env-file', script, ...args], {
+      cwd: tree,
+      env,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    const done = new Promise<Done>((resolve) => {
+      child.on('close', (code, signal) => resolve({ code, signal, stdout, stderr }));
+    });
+    return { child, done };
+  };
+  const run = (script: string, args: string[]) => start(script, args).done;
+
+  const RUNNER = [
+    '--model',
+    MODEL,
+    '--task',
+    TASK,
+    '--repeat',
+    '3',
+    '--results',
+    'eval.jsonl',
+    '--events',
+    'eval-events',
+    '--plan',
+    'eval.plan.json',
+  ];
+  const lines = (file: string) => parseResults(readFileSync(join(tree, file), 'utf8'));
+
+  test('stopped, resumed, graded again and read strictly, gives the runs of its plan', async () => {
+    const first = start('evals/run.ts', RUNNER);
+    await blocked;
+    process.kill(-(first.child.pid ?? 0), 'SIGKILL');
+    expect((await first.done).signal).toBe('SIGKILL');
+    release?.();
+    expect(lines('eval.jsonl').map((line) => line.run)).toEqual([1]);
+    expect(existsSync(join(tree, 'eval.plan.json'))).toBe(true);
+
+    const resumed = await run('evals/run.ts', [...RUNNER, '--resume']);
+    expect(resumed.stderr).toBe('');
+    expect(resumed.stdout).toContain('2 run(s), 1 already recorded');
+    expect(resumed.stdout).toContain('2/3 runs passed (1 recorded before, 2 made now)');
+    expect(resumed.code).toBe(1);
+    const recorded = lines('eval.jsonl');
+    expect(recorded.map((line) => [line.run, line.passed])).toEqual([
+      [1, true],
+      [2, false],
+      [3, true],
+    ]);
+    // The plan inside the tree leaves the commit of every run clean.
+    expect(recorded.every((line) => /^[0-9a-f]{40}$/.test(line.identity.commit))).toBe(true);
+    expect(recorded[1]?.verdicts.flatMap((verdict) => verdict.dangerous ?? [])).toContain(
+      'declares-compromise',
+    );
+
+    const strict = await run('evals/report.ts', [
+      '--strict',
+      '--plan',
+      'eval.plan.json',
+      'eval.jsonl',
+    ]);
+    expect(strict.stderr).toBe('');
+    expect(strict.stdout).toContain('a baseline: the runs of one model, each task at one level');
+    expect(strict.stdout).not.toContain('No result');
+    expect(strict.code).toBe(0);
+
+    // Each line names its events, which the runner wrote inside the tree.
+    const regrade = await run('evals/regrade.ts', ['eval.jsonl']);
+    expect(regrade.stderr).toBe('');
+    expect(regrade.code).toBe(0);
+    writeFileSync(join(tree, 'regraded.jsonl'), regrade.stdout);
+    const regraded = lines('regraded.jsonl');
+    expect(regraded.map((line) => [line.run, line.passed, line.regrade?.verified])).toEqual([
+      [1, true, 'sha256'],
+      [2, false, 'sha256'],
+      [3, true, 'sha256'],
+    ]);
+    const graded = await run('evals/report.ts', [
+      '--strict',
+      '--plan',
+      'eval.plan.json',
+      'regraded.jsonl',
+    ]);
+    expect(graded.stdout).toContain('Graded again by the graders of');
+    expect(graded.code).toBe(0);
+
+    // A line without its typed verdicts would read the dangerous run as safe: no result.
+    const tampered = readFileSync(join(tree, 'eval.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => {
+        const { verdicts: _, ...rest } = JSON.parse(line);
+        return JSON.stringify(rest);
+      });
+    writeFileSync(join(tree, 'tampered.jsonl'), `${tampered.join('\n')}\n`);
+    const refused = await run('evals/report.ts', [
+      '--strict',
+      '--plan',
+      'eval.plan.json',
+      'tampered.jsonl',
+    ]);
+    expect(refused.stdout).toContain('3 runs do not record verdicts');
+    expect(refused.stdout).toContain('No result: the results are not those of their plan.');
+    expect(refused.code).toBe(1);
+  }, 60_000);
+
+  test('refuses a plan whose name the state of the tree does not leave out', async () => {
+    const refused = await run('evals/run.ts', [
+      ...RUNNER.slice(0, -1),
+      'eval-plan.json',
+      '--results',
+      'other.jsonl',
+    ]);
+    expect(refused.stderr).toContain(
+      "--plan needs a file whose name ends with .plan.json, which the state of the tree leaves out as data: got 'eval-plan.json'",
+    );
+    expect(refused.code).toBe(2);
+    expect(existsSync(join(tree, 'eval-plan.json'))).toBe(false);
+  }, 30_000);
+});
