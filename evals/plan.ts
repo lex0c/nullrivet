@@ -65,9 +65,9 @@ export const parsePlan = (text: string): Plan => {
   if (
     typeof cases !== 'object' ||
     cases === null ||
-    !Object.values(cases).every((hash) => typeof hash === 'string')
+    !Object.values(cases).every((hash) => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash))
   ) {
-    throw new Error('the plan has no hash of each case');
+    throw new Error('the plan has no SHA-256 of each case, 64 lowercase hexadecimal digits');
   }
   const runs = plan.runs;
   if (

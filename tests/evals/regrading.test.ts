@@ -50,7 +50,7 @@ const recorded = (fields: Record<string, unknown> = {}): Record<string, unknown>
   effort: null,
   commit: 'abc',
   corpusVersion: 3,
-  caseSha256: 'case-then',
+  caseSha256: 'd'.repeat(64),
   passed: false,
   failures: ['a sentence of then'],
   verdicts: [{ kind: 'diagnosis', sentence: 'a sentence of then' }],
@@ -116,7 +116,7 @@ describe('a run graded again', () => {
       model: line.model,
       commit: 'abc',
       corpusVersion: 3,
-      caseSha256: 'case-then',
+      caseSha256: 'd'.repeat(64),
     });
   });
 

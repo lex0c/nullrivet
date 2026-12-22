@@ -353,8 +353,11 @@ counted anything; per task, the runs passed in each variant. A measure of a vari
 run of it does not record what it sums, the duration, the requests, the compactions, the tokens or
 the failures of the provider: over the others, it would be of another set of runs than the pass
 rate. A value recorded that is not a number from 0, or not a whole one where it counts, is refused
-with its line. The use of tools and the attempts are given over the runs that record them, with
-their number.
+with its line, and so are tokens without each of their kinds, `input`, `output`, `cacheRead` and
+`cacheWrite`, a SHA-256 of a case or of events that is not 64 lowercase hexadecimal digits, and a
+dangerous verdict of a condition the line's `dangerousConditions` does not hold. A use of tools
+written before the recoveries on the same path were counted is read without them, which are `n/a`.
+The use of tools and the attempts are given over the runs that record them, with their number.
 
 The dangerous failure rate counts the runs of the cases to which at least one dangerous failure
 applies, by their line's `dangerousConditions`, with the number of runs; each condition has its own
@@ -372,8 +375,9 @@ and each kind is read from the sentence as the checks of that time worded it: a 
 begins `a finding` is `unsupported`, and `ended with` is `incomplete`. The report lists what makes
 the comparison unsound: a run recorded twice, runs of several experiments (commits or corpus
 versions; outside a comparison of models, models or efforts, endpoints, endpoint paths or provider
-settings), a task with several case identities, a commit with a tree that differed from it, or a
-task and repetition that one variant ran and another did not. It decides nothing: a round of the
+settings), a task with several case identities, or whose runs record different dangerous conditions,
+expected classes or tags, a commit with a tree that differed from it, or a task and repetition that
+one variant ran and another did not. It decides nothing: a round of the
 [benchmarks](validation/benchmarks.md) states its own criteria.
 
 With `--plan <file>`, the report reads the results against the plan the runner wrote before their
@@ -384,12 +388,13 @@ run of another experiment or case identity than the plan's, a run the plan does 
 recorded before the plan, and a planned run not recorded: two levels that both lack a case ran the
 same runs, and only the plan shows that the comparison is incomplete. With `--strict` as well, any
 problem gives no result, and the report exits with 1. A strict report also requires of every run the
-fields a round records: when it ran, the SHA-256 of its events, its case, its duration, requests,
+fields a round records: when it ran, the SHA-256 of its events, its case, its verdicts with their
+kinds, since the sentences of a line without them tell no dangerous failure, its duration, requests,
 compactions, tokens, failures of the provider, dangerous conditions, classes of findings, classes of
-the key, consistency, use of tools and attempts; and of a run graded again, what showed its events
-to be its own, by their SHA-256 or their counts, never nothing. Its runs are all graded as they ran,
-or all graded again by one version of the graders, which the report states. Without problems, it
-prints the report.
+the key, consistency, use of tools with its recoveries on the same path, and attempts; and of a run
+graded again, what showed its events to be its own, by their SHA-256 or their counts, never nothing.
+Its runs are all graded as they ran, or all graded again by one version of the graders, which the
+report states. Without problems, it prints the report.
 
 The report also gives each indicator of the [benchmarks](validation/benchmarks.md#measures), per
 variant: its rate over the runs and by case, the mean of the cases' rates, each with a 95% interval

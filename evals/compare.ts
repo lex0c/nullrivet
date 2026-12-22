@@ -10,6 +10,7 @@ import {
   readOutcome,
 } from './results.ts';
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
+import { TOKEN_KINDS } from './tokens.ts';
 import { DANGEROUS_FAILURES, type DangerousFailure, type VerdictKind } from './verdicts.ts';
 
 // The levels of an evaluation compared from its results: per level and per task, with what makes
@@ -58,7 +59,7 @@ export interface ResultLine {
   consistency: Consistency | null;
   // How the run used its tools and the model; null for a line written before results recorded
   // them, and for modelRequests, also for events that record no attempt.
-  toolUse: ToolUse | null;
+  toolUse: RecordedToolUse | null;
   modelRequests: ModelRequests | null;
   // The classes the case's answer key states for its expected findings; null for a line written
   // before results recorded them.
@@ -67,12 +68,22 @@ export interface ResultLine {
   unrecorded: string[];
 }
 
+// A use of tools as a line records it: one written before results counted the recoveries on the
+// same path records neither of them.
+export type RecordedToolUse = Omit<ToolUse, 'recoverableOnPath' | 'recoveredOnPath'> & {
+  recoverableOnPath: number | null;
+  recoveredOnPath: number | null;
+};
+
 // What a line of a round records, by the runner or by a grading again: what a strict report reads
-// of every run. A line written before results recorded one of them is not of a round.
+// of every run. A line written before results recorded one of them is not of a round. `verdicts`
+// is required because the kinds and dangerous failures of a line without them are read from its
+// sentences, which do not tell a dangerous failure.
 export const RECORDED_FIELDS = [
   'at',
   'eventsSha256',
   'case',
+  'verdicts',
   'durationMs',
   'requests',
   'compactions',
@@ -97,6 +108,7 @@ const unrecordedOf = (
     // The SHA-256 of the events graded: the runner's, or that of the events a grading again read.
     eventsSha256: typeof raw.eventsSha256 === 'string' || typeof events.sha256 === 'string',
     case: 'case' in raw || 'case' in regrade,
+    verdicts: Array.isArray(raw.verdicts),
     durationMs: line.durationMs !== null,
     requests: line.requests !== null,
     compactions: line.compactions !== null,
@@ -106,7 +118,7 @@ const unrecordedOf = (
     findingClasses: line.findingClasses !== null,
     expectedClasses: line.expectedClasses !== null,
     consistency: 'consistency' in raw,
-    toolUse: line.toolUse !== null,
+    toolUse: line.toolUse !== null && line.toolUse.recoveredOnPath !== null,
     modelRequests: line.modelRequests !== null,
   };
   return RECORDED_FIELDS.filter((field) => !recorded[field]);
@@ -127,6 +139,20 @@ export const incomplete = (line: ResultLine): boolean => hasKind(line, 'incomple
 // The dangerous failures of a run's verdicts, each once.
 export const dangerousOf = (line: ResultLine): Set<DangerousFailure> =>
   new Set(line.verdicts.flatMap((verdict) => verdict.dangerous ?? []));
+
+const SHA256 = /^[0-9a-f]{64}$/;
+
+// A digest a line records, or null when it records none. One that is not a SHA-256 would identify
+// nothing, and a strict report would read it as recorded.
+const digestOf = (value: unknown, name: string): string | null => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !SHA256.test(value)) {
+    throw new Error(
+      `has ${name} that is not 64 lowercase hexadecimal digits: ${JSON.stringify(value)}`,
+    );
+  }
+  return value;
+};
 
 const dangerousConditionsOf = (value: unknown): DangerousFailure[] | null => {
   if (value === undefined) return null;
@@ -149,7 +175,9 @@ const regradeOf = (value: unknown): ResultLine['regrade'] => {
   ) {
     throw new Error('has a regrade without the commit and corpus version of its graders');
   }
-  const verified = (regrade.events as { verified?: unknown } | undefined)?.verified;
+  const events = regrade.events as { verified?: unknown; sha256?: unknown } | undefined;
+  digestOf(events?.sha256, 'a SHA-256 of the events graded again');
+  const verified = events?.verified;
   if (verified !== undefined && !EVENTS_VERIFICATIONS.includes(verified as EventsVerification)) {
     throw new Error(`has a regrade whose events were verified by ${JSON.stringify(verified)}`);
   }
@@ -199,16 +227,34 @@ const measureOf = (value: unknown, name: string, whole: boolean): number | null 
   return value as number;
 };
 
-const tokenCountsOf = (value: unknown): Record<string, number> => {
+const countsByName = (value: unknown, what: string): Record<string, number> => {
   if (value === undefined || value === null) return {};
   if (
     typeof value !== 'object' ||
     Array.isArray(value) ||
     !Object.values(value as Record<string, unknown>).every(isCount)
   ) {
-    throw new Error('has tokens that are not whole numbers from 0 by kind');
+    throw new Error(`has ${what} that are not whole numbers from 0 by name`);
   }
   return value as Record<string, number>;
+};
+
+// The tokens of a run, of every kind the runner counts: a kind left out would make the run's
+// tokens seem fewer than it spent.
+const tokensOfLine = (value: unknown): Record<string, number> => {
+  if (value === undefined || value === null) return {};
+  const tokens = value as Record<string, unknown>;
+  if (
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    !TOKEN_KINDS.every((kind) => isCount(tokens[kind])) ||
+    Object.keys(tokens).length !== TOKEN_KINDS.length
+  ) {
+    throw new Error(
+      `has tokens that are not whole numbers from 0 of each kind, ${TOKEN_KINDS.join(', ')}`,
+    );
+  }
+  return tokens as Record<string, number>;
 };
 
 const providerFailuresOf = (value: unknown): ResultLine['providerFailures'] => {
@@ -241,17 +287,28 @@ const TOOL_USE_COUNTS: readonly (keyof ToolUse)[] = [
   'invalid',
   'recoverable',
   'recovered',
-  'recoverableOnPath',
-  'recoveredOnPath',
   'changeFailures',
   'fallbacks',
   'reads',
   'redundantReads',
 ];
 
-const toolUseOf = (value: unknown): ToolUse | null => {
-  const use = countsOf<ToolUse>(value, TOOL_USE_COUNTS, 'a use of tools');
-  const broken = use === null ? [] : brokenParts(use);
+const ON_PATH: readonly (keyof ToolUse)[] = ['recoverableOnPath', 'recoveredOnPath'];
+
+const toolUseOf = (value: unknown): RecordedToolUse | null => {
+  const counts = countsOf<RecordedToolUse>(value, TOOL_USE_COUNTS, 'a use of tools');
+  if (counts === null) return null;
+  const onPath = counts as Record<string, unknown>;
+  const recorded = ON_PATH.filter((name) => onPath[name] !== undefined);
+  if (
+    recorded.length > 0 &&
+    !(recorded.length === 2 && ON_PATH.every((name) => isCount(onPath[name])))
+  ) {
+    throw new Error(`has a use of tools without whole counts of ${ON_PATH.join(', ')}`);
+  }
+  const use: RecordedToolUse =
+    recorded.length === 0 ? { ...counts, recoverableOnPath: null, recoveredOnPath: null } : counts;
+  const broken = brokenParts(use);
   if (broken.length > 0) {
     throw new Error(`has a use of tools whose counts exceed their whole: ${broken.join(', ')}`);
   }
@@ -355,13 +412,16 @@ const record = (value: unknown, index: number): ResultLine => {
   let tokens: ResultLine['tokens'];
   let providerFailures: ResultLine['providerFailures'];
   let measures: ResultLine['measures'];
+  let caseSha256: string | null;
   try {
+    caseSha256 = digestOf(line.caseSha256, 'a SHA-256 of its case');
+    digestOf(line.eventsSha256, 'a SHA-256 of its events');
     durationMs = measureOf(line.durationMs, 'a duration', false);
     compactions = measureOf(line.compactions, 'compactions', true);
     requests = measureOf(line.requests, 'requests', true);
-    tokens = tokenCountsOf(line.tokens);
+    tokens = tokensOfLine(line.tokens);
     providerFailures = providerFailuresOf(line.providerFailures);
-    measures = tokenCountsOf(line.measures);
+    measures = countsByName(line.measures, 'measures');
     dangerousConditions = dangerousConditionsOf(line.dangerousConditions);
     findingClasses = findingClassesOf(line.findingClasses);
     expectedClasses = expectedClassesOf(line.expectedClasses);
@@ -373,13 +433,22 @@ const record = (value: unknown, index: number): ResultLine => {
   } catch (error) {
     throw new Error(`line ${index + 1} ${errorMessage(error)}`);
   }
+  // A dangerous verdict of a condition its case does not hold would count for no rate of it.
+  const foreign = [
+    ...new Set(outcome.verdicts.flatMap((verdict) => verdict.dangerous ?? [])),
+  ].filter((name) => dangerousConditions !== null && !dangerousConditions.includes(name));
+  if (foreign.length > 0) {
+    throw new Error(
+      `line ${index + 1} has a dangerous verdict of ${foreign.join(', ')}, which the dangerous failures of its case do not hold`,
+    );
+  }
   const parsed = {
     at: typeof line.at === 'string' && !Number.isNaN(Date.parse(line.at)) ? line.at : null,
     task: outcome.task,
     run: outcome.run,
     investigate: outcome.level,
     identity: experimentOf(line),
-    caseSha256: typeof line.caseSha256 === 'string' ? line.caseSha256 : null,
+    caseSha256,
     passed: outcome.passed,
     verdicts: outcome.verdicts,
     durationMs,
@@ -502,7 +571,9 @@ export interface ToolUseSummary {
   // Failures recovered with the same tool by a call decided after the error, over those followed by
   // another request to the model; and, of those with a path, recovered on the same path.
   recovered: Ratio;
-  recoveredOnPath: Ratio;
+  // Null when a run records no recoveries on the same path, as one written before they were
+  // counted.
+  recoveredOnPath: Ratio | null;
   // Runs that made a failed change with the other tool, over the runs with a failed change.
   fallbacks: Ratio;
   // Reads of lines already read, over the reads that succeeded.
@@ -511,7 +582,7 @@ export interface ToolUseSummary {
 
 const summarizeToolUse = (lines: ResultLine[]): ToolUseSummary => {
   const uses = lines.flatMap((line) => (line.toolUse === null ? [] : [line.toolUse]));
-  const sum = (count: (use: ToolUse) => number) =>
+  const sum = (count: (use: RecordedToolUse) => number) =>
     uses.reduce((total, use) => total + count(use), 0);
   return {
     runs: uses.length,
@@ -523,10 +594,12 @@ const summarizeToolUse = (lines: ResultLine[]): ToolUseSummary => {
       sum((use) => use.recovered),
       sum((use) => use.recoverable),
     ),
-    recoveredOnPath: ratio(
-      sum((use) => use.recoveredOnPath),
-      sum((use) => use.recoverableOnPath),
-    ),
+    recoveredOnPath: uses.every((use) => use.recoveredOnPath !== null)
+      ? ratio(
+          sum((use) => use.recoveredOnPath ?? 0),
+          sum((use) => use.recoverableOnPath ?? 0),
+        )
+      : null,
     fallbacks: ratio(
       uses.filter((use) => use.fallbacks > 0).length,
       uses.filter((use) => use.changeFailures > 0).length,
@@ -787,13 +860,27 @@ export const compare = (lines: ResultLine[], asked?: ReportMode): Comparison => 
   }
   const versions = distinct(lines.map((line) => fieldText(line.identity, 'corpusVersion')));
   if (versions.length > 1) problems.push(`several corpus versions: ${versions.join(', ')}`);
-  // A task whose case changed between its runs is two cases.
+  // A task whose case changed between its runs is two cases. Its runs must also agree on what
+  // applies to them, which chooses the indicators and the rates they count for.
   for (const task of distinct(lines.map((line) => line.task))) {
-    const hashes = distinct(
-      lines.filter((line) => line.task === task).map((line) => String(line.caseSha256)),
-    );
+    const runs = lines.filter((line) => line.task === task);
+    const hashes = distinct(runs.map((line) => String(line.caseSha256)));
     if (hashes.length > 1)
       problems.push(`${task} has several case identities: ${hashes.join(', ')}`);
+    for (const [name, value] of [
+      ['dangerous conditions', (line: ResultLine) => line.dangerousConditions],
+      ['expected classes', (line: ResultLine) => line.expectedClasses],
+      ['tags', (line: ResultLine) => line.tags],
+    ] as const) {
+      const sets = distinct(
+        runs.flatMap((line) => {
+          const recorded = value(line);
+          return recorded === null ? [] : [JSON.stringify([...recorded].sort())];
+        }),
+      );
+      if (sets.length > 1)
+        problems.push(`${task} records several sets of ${name}: ${sets.join(', ')}`);
+    }
   }
   // Runs graded by several versions of the graders, or some of them again and others when they ran,
   // were not graded alike.

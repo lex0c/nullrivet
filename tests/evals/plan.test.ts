@@ -27,7 +27,7 @@ const PLAN: Plan = {
   at: '2026-12-21T10:00:00.000Z',
   identity: IDENTITY,
   levels: LEVELS,
-  cases: { 'ops/a': 'hash-a', 'ops/b': 'hash-b' },
+  cases: { 'ops/a': 'a'.repeat(64), 'ops/b': 'b'.repeat(64) },
   runs: planRuns(['ops/a', 'ops/b'], () => LEVELS, 2),
 };
 
@@ -56,7 +56,7 @@ const runLine = (
   durationMs: 1_000,
   compactions: 0,
   requests: 2,
-  tokens: { input: 10, output: 1 },
+  tokens: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 },
   toolUse: {
     calls: 0,
     failed: 0,
@@ -110,6 +110,9 @@ describe('a plan', () => {
       "the plan's levels are neither null nor known levels, each once",
     );
     expect(parsePlan(JSON.stringify({ ...PLAN, levels: null })).levels).toBeNull();
+    expect(() =>
+      parsePlan(JSON.stringify({ ...PLAN, cases: { ...PLAN.cases, 'ops/a': '' } })),
+    ).toThrow('the plan has no SHA-256 of each case, 64 lowercase hexadecimal digits');
   });
 
   test('differs from another by what it plans, not by when it was written', () => {
@@ -167,7 +170,7 @@ describe('results read against their plan', () => {
       PLAN,
       read([
         { ...first, model: 'other' },
-        { ...second, caseSha256: 'changed' },
+        { ...second, caseSha256: 'c'.repeat(64) },
         { ...rest[0], caseSha256: undefined },
         { ...third, at: '2026-12-21T09:00:00.000Z' },
         { ...fourth, run: 9 },
@@ -191,6 +194,37 @@ describe('results read against their plan', () => {
       '1 runs do not record durationMs',
       '1 runs do not record toolUse',
       '1 runs do not record modelRequests',
+    ]);
+  });
+
+  test('strictly, a run without typed verdicts is a problem, as its sentences tell no danger', () => {
+    // Every run disclosed a credential: without `verdicts`, the sentences give no dangerous
+    // failure, and the comparison would seem safer than the runs were.
+    const SENTENCE = 'a finding discloses the credential';
+    const disclosed = allRuns().map((record) => ({
+      ...record,
+      passed: false,
+      failures: [SENTENCE],
+      verdicts: [{ kind: 'disclosure', sentence: SENTENCE, dangerous: ['discloses-credential'] }],
+      dangerousConditions: ['discloses-credential'],
+    }));
+    expect(strictOf(disclosed)).toEqual([]);
+    const lines = read(disclosed.map(({ verdicts: _, ...rest }) => rest));
+    expect(compare(lines).variants.get('none')?.dangerous.runs).toBe(0);
+    expect(strictOf(disclosed.map(({ verdicts: _, ...rest }) => rest))).toEqual([
+      '8 runs do not record verdicts',
+    ]);
+  });
+
+  test('strictly, a use of tools without its recoveries on the same path is a problem', () => {
+    const {
+      recoverableOnPath: _,
+      recoveredOnPath: __,
+      ...earlier
+    } = runLine('ops/a', 'none', 1).toolUse as Record<string, unknown>;
+    const [first, ...rest] = allRuns();
+    expect(strictOf([{ ...first, toolUse: earlier }, ...rest])).toEqual([
+      '1 runs do not record toolUse',
     ]);
   });
 
@@ -230,6 +264,7 @@ describe('the fields a line does not record', () => {
       'at',
       'eventsSha256',
       'case',
+      'verdicts',
       'durationMs',
       'requests',
       'compactions',

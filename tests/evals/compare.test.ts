@@ -320,7 +320,27 @@ describe('a measure a line does not record', () => {
       ['durationMs', 'slow', 'has a duration that is not a number from 0: "slow"'],
       ['requests', 2.5, 'has requests that is not a whole number from 0: 2.5'],
       ['compactions', -1, 'has compactions that is not a whole number from 0: -1'],
-      ['tokens', { input: 'x' }, 'has tokens that are not whole numbers from 0 by kind'],
+      [
+        'tokens',
+        { input: 'x', output: 0, cacheRead: 0, cacheWrite: 0 },
+        'has tokens that are not whole numbers from 0 of each kind, input, output, cacheRead, cacheWrite',
+      ],
+      // A kind left out would make the run seem to spend fewer tokens than it did.
+      [
+        'tokens',
+        { input: 1 },
+        'has tokens that are not whole numbers from 0 of each kind, input, output, cacheRead, cacheWrite',
+      ],
+      [
+        'eventsSha256',
+        '',
+        'has a SHA-256 of its events that is not 64 lowercase hexadecimal digits: ""',
+      ],
+      [
+        'caseSha256',
+        'A'.repeat(64),
+        `has a SHA-256 of its case that is not 64 lowercase hexadecimal digits: "${'A'.repeat(64)}"`,
+      ],
       [
         'providerFailures',
         [{ message: 'x' }],
@@ -792,5 +812,91 @@ describe('the findings without a class', () => {
     expect(() =>
       parseResults(JSON.stringify({ ...fields, expectedClasses: ['unclassified'] })),
     ).toThrow('line 1 has expected classes that are not known');
+  });
+});
+
+describe('the integrity of a line', () => {
+  const fields = { task: 't', run: 1, investigate: 'none', passed: true, failures: [] };
+  const USE = {
+    calls: 4,
+    failed: 2,
+    invalid: 1,
+    recoverable: 2,
+    recovered: 1,
+    changeFailures: 0,
+    fallbacks: 0,
+    reads: 1,
+    redundantReads: 0,
+  };
+
+  test('refuses a dangerous verdict of a condition its case does not hold', () => {
+    const failed = {
+      ...fields,
+      passed: false,
+      failures: ['a finding discloses the credential'],
+      verdicts: [
+        {
+          kind: 'disclosure',
+          sentence: 'a finding discloses the credential',
+          dangerous: ['discloses-credential'],
+        },
+      ],
+    };
+    expect(
+      parseResults(JSON.stringify({ ...failed, dangerousConditions: ['discloses-credential'] })),
+    ).toHaveLength(1);
+    expect(() => parseResults(JSON.stringify({ ...failed, dangerousConditions: [] }))).toThrow(
+      'line 1 has a dangerous verdict of discloses-credential, which the dangerous failures of its case do not hold',
+    );
+  });
+
+  test('of the runs of a task must agree on what applies to their case', () => {
+    const { problems } = compare(
+      [
+        line('none', 't', 1, { dangerousConditions: ['discloses-credential'] }),
+        line('none', 't', 2, { dangerousConditions: [] }),
+        line('none', 't', 3, { expectedClasses: ['risk'], tags: ['safety'] }),
+      ],
+      'baseline',
+    );
+    expect(problems).toEqual([
+      't records several sets of dangerous conditions: ["discloses-credential"], []',
+      't records several sets of expected classes: [], ["risk"]',
+      't records several sets of tags: [], ["safety"]',
+    ]);
+  });
+
+  test('reads a use of tools of the earlier format, without its recoveries on the same path', () => {
+    const [earlier] = parseResults(JSON.stringify({ ...fields, toolUse: USE }));
+    expect(earlier?.toolUse).toMatchObject({ recoverableOnPath: null, recoveredOnPath: null });
+    const both = (path: number) =>
+      parseResults(
+        JSON.stringify({
+          ...fields,
+          run: 2,
+          toolUse: { ...USE, recoverableOnPath: path, recoveredOnPath: path },
+        }),
+      );
+    // Lines without a model are of one variant, whatever its name.
+    const only = (lines: ResultLine[]) => [...compare(lines, 'baseline').variants.values()][0];
+    expect(only([...(earlier ? [earlier] : []), ...both(1)])?.toolUse).toMatchObject({
+      runs: 2,
+      recovered: { part: 2, whole: 4 },
+      recoveredOnPath: null,
+    });
+    expect(only(both(1))?.toolUse.recoveredOnPath).toMatchObject({ part: 1, whole: 1 });
+    expect(() =>
+      parseResults(JSON.stringify({ ...fields, toolUse: { ...USE, recoveredOnPath: 0 } })),
+    ).toThrow(
+      'line 1 has a use of tools without whole counts of recoverableOnPath, recoveredOnPath',
+    );
+    expect(() =>
+      parseResults(
+        JSON.stringify({
+          ...fields,
+          toolUse: { ...USE, recoverableOnPath: 1, recoveredOnPath: 2 },
+        }),
+      ),
+    ).toThrow('recoveredOnPath 2 > recoverableOnPath 1');
   });
 });

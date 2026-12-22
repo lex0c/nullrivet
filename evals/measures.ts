@@ -147,11 +147,15 @@ export const TOOL_USE_PARTS: readonly (readonly (keyof ToolUse)[])[] = [
 ];
 
 // Each count a use of tools gives that exceeds the count it is a part of, as `invalid 2 > failed 1`.
-export const brokenParts = (use: ToolUse): string[] =>
+// A count not recorded, null, bounds nothing and is bounded by nothing.
+export const brokenParts = (use: Readonly<Record<keyof ToolUse, number | null>>): string[] =>
   TOOL_USE_PARTS.flatMap((chain) =>
     chain.slice(1).flatMap((whole, index) => {
       const part = chain[index] as keyof ToolUse;
-      return use[part] > use[whole] ? [`${part} ${use[part]} > ${whole} ${use[whole]}`] : [];
+      const [partCount, wholeCount] = [use[part], use[whole]];
+      return partCount !== null && wholeCount !== null && partCount > wholeCount
+        ? [`${part} ${partCount} > ${whole} ${wholeCount}`]
+        : [];
     }),
   );
 

@@ -219,7 +219,9 @@ table(
     row('runs that record their use of tools', (s) => `${s.toolUse.runs}/${s.runs}`),
     row('  calls refused for their arguments', (s) => share(s.toolUse.invalid)),
     row('  recoverable failures recovered', (s) => share(s.toolUse.recovered)),
-    row('    on the same path', (s) => share(s.toolUse.recoveredOnPath)),
+    row('    on the same path', (s) =>
+      s.toolUse.recoveredOnPath === null ? 'n/a' : share(s.toolUse.recoveredOnPath),
+    ),
     row('  failed changes made with the other tool', (s) => share(s.toolUse.fallbacks)),
     row('  reads of lines already read', (s) => share(s.toolUse.redundantReads)),
     row('runs that record their attempts', (s) => `${s.modelRequests.runs}/${s.runs}`),
