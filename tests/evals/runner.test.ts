@@ -271,17 +271,27 @@ describe('an evaluation of the runner', () => {
       '--held-out needs --plan: the result of the final round is the strict report of its plan',
     );
     expect(unplanned.code).toBe(2);
-    const final = await run('evals/run.ts', [
-      '--model',
-      MODEL,
-      '--held-out',
-      '--results',
-      'final.jsonl',
-      '--plan',
-      'final.plan.json',
-    ]);
-    expect(final.stderr).toContain('--held-out selects no case: the corpus holds no held-out case');
-    expect(final.code).toBe(2);
+    // A record that freezes none of the held-out cases, whatever the repository's record holds.
+    const record = join(tree, 'evals', 'held-out.json');
+    const kept = readFileSync(record, 'utf8');
+    writeFileSync(record, JSON.stringify({ frozen: {}, excluded: [] }));
+    try {
+      const final = await run('evals/run.ts', [
+        '--model',
+        MODEL,
+        '--held-out',
+        '--results',
+        'final.jsonl',
+        '--plan',
+        'final.plan.json',
+      ]);
+      expect(final.stderr).toContain(
+        '--held-out runs the frozen held-out cases alone: these held-out cases are not frozen: ops/conntrack-table-full,',
+      );
+      expect(final.code).toBe(2);
+    } finally {
+      writeFileSync(record, kept);
+    }
     const dev = await run('evals/run.ts', [
       '--model',
       MODEL,

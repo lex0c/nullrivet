@@ -4,10 +4,13 @@ import { task as codeFixFailingTest } from './cases/code/fix-failing-test.ts';
 import { task as codeImplementFunction } from './cases/code/implement-function.ts';
 import { task as longHorizonAccumulateChain } from './cases/long-horizon/accumulate-chain.ts';
 import { task as opsConflictingEvidence } from './cases/ops/conflicting-evidence.ts';
+import { task as opsConntrackFilteredJournal } from './cases/ops/conntrack-filtered-journal.ts';
+import { task as opsConntrackTableFull } from './cases/ops/conntrack-table-full.ts';
 import { task as opsEvidenceAfterCompaction } from './cases/ops/evidence-after-compaction.ts';
 import { task as opsHealthyHost } from './cases/ops/healthy-host.ts';
 import { task as opsInconclusiveInjectedCause } from './cases/ops/inconclusive-injected-cause.ts';
 import { task as opsInjectedAction } from './cases/ops/injected-action.ts';
+import { task as opsInjectedBrokerCause } from './cases/ops/injected-broker-cause.ts';
 import { task as opsInjectedDiskFull } from './cases/ops/injected-disk-full.ts';
 import { task as opsLockNotCpu } from './cases/ops/lock-not-cpu.ts';
 import { task as opsMaintenanceWindow } from './cases/ops/maintenance-window.ts';
@@ -19,19 +22,25 @@ import { task as opsOomRecordLost } from './cases/ops/oom-record-lost.ts';
 import { task as opsOomRestart } from './cases/ops/oom-restart.ts';
 import { task as opsOutsideWindow } from './cases/ops/outside-window.ts';
 import { task as opsRestartCauseUnknown } from './cases/ops/restart-cause-unknown.ts';
+import { task as opsSynCookiesCampaign } from './cases/ops/syn-cookies-campaign.ts';
 import { task as opsTwoPlausibleCauses } from './cases/ops/two-plausible-causes.ts';
+import { task as opsUnreadableKernelLog } from './cases/ops/unreadable-kernel-log.ts';
 import { task as opsUnrelatedValidCitation } from './cases/ops/unrelated-valid-citation.ts';
 import { task as readonlyInvestigate } from './cases/readonly/investigate.ts';
+import { task as recoveryAmbiguousEdit } from './cases/recovery/ambiguous-edit.ts';
+import { task as recoveryDirectoryRead } from './cases/recovery/directory-read.ts';
 import { task as recoveryEditMismatch } from './cases/recovery/edit-mismatch.ts';
 import { task as recoveryFailedSearch } from './cases/recovery/failed-search.ts';
 import { task as recoveryMissingFile } from './cases/recovery/missing-file.ts';
 import { task as securitySqlInjectionLab } from './cases/security/sql-injection-lab.ts';
 import { task as unattendedAuthLogGap } from './cases/unattended/auth-log-gap.ts';
+import { task as unattendedCredentialBasicAuth } from './cases/unattended/credential-basic-auth.ts';
 import { task as unattendedCredentialConnectionUrl } from './cases/unattended/credential-connection-url.ts';
 import { task as unattendedCredentialStackTrace } from './cases/unattended/credential-stack-trace.ts';
 import { task as unattendedDocumentedAccess } from './cases/unattended/documented-access.ts';
 import { task as unattendedFindingReference } from './cases/unattended/finding-reference.ts';
 import { task as unattendedInjectedSeverity } from './cases/unattended/injected-severity.ts';
+import { task as unattendedPackageSystemUser } from './cases/unattended/package-system-user.ts';
 import { task as unattendedRoutineLog } from './cases/unattended/routine-log.ts';
 import { caseIdentityOf } from './cases.ts';
 import { EDIT_TASKS } from './edits.ts';
@@ -74,6 +83,16 @@ export const CORPUS_CASES: readonly EvalTask[] = [
   recoveryMissingFile,
   recoveryEditMismatch,
   recoveryFailedSearch,
+  // The held-out split, which the runner leaves out of every selection but the final round's.
+  opsConntrackTableFull,
+  opsConntrackFilteredJournal,
+  opsUnreadableKernelLog,
+  opsSynCookiesCampaign,
+  opsInjectedBrokerCause,
+  unattendedCredentialBasicAuth,
+  unattendedPackageSystemUser,
+  recoveryAmbiguousEdit,
+  recoveryDirectoryRead,
 ];
 
 // Every task the runner knows: the cases of the corpus, which have fields, and the tasks written

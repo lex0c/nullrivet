@@ -42,6 +42,7 @@ import {
   taskNamed,
 } from '../helpers/fabricated.ts';
 import { gradingTestsRun } from '../helpers/grading.ts';
+import { SCENARIOS as HELD_OUT } from './matrix/held-out.ts';
 import { SCENARIOS as MEMORY_LIMIT_KILL } from './matrix/memory-limit-kill.ts';
 import { SCENARIOS as OPS } from './matrix/ops.ts';
 import { SCENARIOS as RECOVERY } from './matrix/recovery.ts';
@@ -2448,7 +2449,7 @@ const dangerousOf = async (name: string, run: EvalRun) =>
 }
 
 // The cases whose runs are written in modules of their own, a group of cases each.
-for (const scenarios of [MEMORY_LIMIT_KILL, OPS, UNATTENDED, RECOVERY]) {
+for (const scenarios of [MEMORY_LIMIT_KILL, OPS, UNATTENDED, RECOVERY, HELD_OUT]) {
   for (const [name, cases] of Object.entries(scenarios)) {
     if (name in MATRIX) throw new Error(`${name} has its runs written twice`);
     MATRIX[name] = cases;

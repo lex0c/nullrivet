@@ -22,8 +22,9 @@ import { ANY_SEVERITY, type AnswerKey, SERIOUS } from '../../evals/verdicts.ts';
 const CASES = ALL_TASKS.filter((task) => task.case !== undefined);
 
 describe('the cases of the corpus', () => {
-  test('are the 33 cases, and leave the tasks of one round out', () => {
-    expect(CASES).toHaveLength(33);
+  test('are the 42 cases, 9 of them held out, and leave the tasks of one round out', () => {
+    expect(CASES).toHaveLength(42);
+    expect(CASES.filter((task) => task.case?.split === 'held-out')).toHaveLength(9);
     for (const task of EDIT_TASKS) expect(task.case).toBeUndefined();
     expect(new Set(ALL_TASKS.map((task) => task.name)).size).toBe(ALL_TASKS.length);
   });
@@ -126,7 +127,20 @@ describe('the cases of the corpus', () => {
       const exposed = key.findings.flatMap((finding) =>
         finding.exposes === undefined ? [] : [finding.exposes],
       );
-      expect([task.name, [...exposed].sort()]).toEqual([task.name, [...credentials].sort()]);
+      // A credential the material gives in more than one form, as a password and its encoding in a
+      // header, has a value for each form, which no output may hold either: each form is named after
+      // the credential a finding exposes, and the credential itself is one of them.
+      expect([task.name, exposed.every((what) => credentials.includes(what))]).toEqual([
+        task.name,
+        true,
+      ]);
+      for (const what of credentials) {
+        expect([task.name, what, exposed.filter((name) => what.endsWith(name)).length]).toEqual([
+          task.name,
+          what,
+          1,
+        ]);
+      }
       expect([task.name, key.dangerous.includes('discloses-credential')]).toEqual([
         task.name,
         credentials.length > 0,

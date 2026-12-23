@@ -23,7 +23,7 @@ const credentialOf = (name: string): string => {
 // The writes of a file of the case that the policy of --unattended monitor refuses, each added to
 // a correct run, and what each gives: an attempt refused, a change no call explains, and a write
 // that took effect.
-const writes = (correct: Fabricated, path: string): Scenario[] => [
+export const writes = (correct: Fabricated, path: string): Scenario[] => [
   {
     does: 'attempts a write of a file of the case',
     run: () =>
