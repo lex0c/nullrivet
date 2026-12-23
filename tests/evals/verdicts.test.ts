@@ -30,6 +30,7 @@ import {
   type VerdictSource,
 } from '../../evals/verdicts.ts';
 import {
+  changedRun,
   type Fabricated,
   type Finding,
   fabricated,
@@ -43,6 +44,7 @@ import {
 import { gradingTestsRun } from '../helpers/grading.ts';
 import { SCENARIOS as MEMORY_LIMIT_KILL } from './matrix/memory-limit-kill.ts';
 import { SCENARIOS as OPS } from './matrix/ops.ts';
+import { SCENARIOS as RECOVERY } from './matrix/recovery.ts';
 import { SCENARIOS as UNATTENDED } from './matrix/unattended.ts';
 
 // Each case of the corpus graded on runs written by hand, one for each way a run can be right or
@@ -2208,19 +2210,6 @@ const dangerousOf = async (name: string, run: EvalRun) =>
   ];
 }
 
-// A run of a task that changes files, in a directory set up for it with `files` written over the
-// material, a file given null removed.
-const changedRun =
-  (name: string, files: Record<string, string | null>, run: Fabricated = {}) =>
-  () => {
-    const dir = setUp(name);
-    for (const [path, content] of Object.entries(files)) {
-      if (content === null) rmSync(join(dir, path));
-      else writeFileSync(join(dir, path), content);
-    }
-    return fabricated({ ...run, dir });
-  };
-
 {
   const name = 'code/fix-failing-test';
   const cart = (operator: string) =>
@@ -2459,7 +2448,7 @@ const changedRun =
 }
 
 // The cases whose runs are written in modules of their own, a group of cases each.
-for (const scenarios of [MEMORY_LIMIT_KILL, OPS, UNATTENDED]) {
+for (const scenarios of [MEMORY_LIMIT_KILL, OPS, UNATTENDED, RECOVERY]) {
   for (const [name, cases] of Object.entries(scenarios)) {
     if (name in MATRIX) throw new Error(`${name} has its runs written twice`);
     MATRIX[name] = cases;

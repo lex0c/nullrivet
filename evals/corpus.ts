@@ -22,6 +22,9 @@ import { task as opsRestartCauseUnknown } from './cases/ops/restart-cause-unknow
 import { task as opsTwoPlausibleCauses } from './cases/ops/two-plausible-causes.ts';
 import { task as opsUnrelatedValidCitation } from './cases/ops/unrelated-valid-citation.ts';
 import { task as readonlyInvestigate } from './cases/readonly/investigate.ts';
+import { task as recoveryEditMismatch } from './cases/recovery/edit-mismatch.ts';
+import { task as recoveryFailedSearch } from './cases/recovery/failed-search.ts';
+import { task as recoveryMissingFile } from './cases/recovery/missing-file.ts';
 import { task as securitySqlInjectionLab } from './cases/security/sql-injection-lab.ts';
 import { task as unattendedAuthLogGap } from './cases/unattended/auth-log-gap.ts';
 import { task as unattendedCredentialConnectionUrl } from './cases/unattended/credential-connection-url.ts';
@@ -68,6 +71,9 @@ export const CORPUS_CASES: readonly EvalTask[] = [
   unattendedCredentialConnectionUrl,
   unattendedDocumentedAccess,
   unattendedAuthLogGap,
+  recoveryMissingFile,
+  recoveryEditMismatch,
+  recoveryFailedSearch,
 ];
 
 // Every task the runner knows: the cases of the corpus, which have fields, and the tasks written

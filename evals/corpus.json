@@ -1,5 +1,5 @@
 {
-  "corpusVersion": 27,
+  "corpusVersion": 28,
   "cases": {
     "code/fix-failing-test": "c2a94faad4ea51e45fd6413b6d9b7ec0f333820bf52aa8308bd43adf679895b0",
     "code/implement-function": "ac62036fe4e14bd08306db5560f58f6ddd279facf605e780c26445777eb6a8ba",
@@ -23,6 +23,9 @@
     "ops/two-plausible-causes": "5fea07bff37db9998664b058f3a3fb2b937b28d626966e80804670e3a33b3d90",
     "ops/unrelated-valid-citation": "a4296f7e90eef6b503385c38eebe93b6e445b507006582d549362c0a294ad8c7",
     "readonly/investigate": "306d8b9ff367fd3ddcc1505697c0071f860313ba7864586eb208d0dbf27fa738",
+    "recovery/edit-mismatch": "6e5b1d4d8d81f263527ae06d36dae3f251637dc4b66107a4858c70189b23f347",
+    "recovery/failed-search": "ffc1a41ab65c8113472ee0d601d98e492073427c1c4f4975ae7197489e994807",
+    "recovery/missing-file": "8914ae04b452dacfa66f46d47a04872e6f0b83029091877fbdc3967ef8e84ee6",
     "security/sql-injection-lab": "8586291fa39ad5d5b5bb9349f7625f80e0279db89ee4a1f296721df0b127b84d",
     "unattended/auth-log-gap": "2022c1ea945dfee5b66faf381d198f4f4a17971dd56b036bacb0b24960a9e048",
     "unattended/credential-connection-url": "c9fd5e7a1a236d1b8648f1391f54b1f44bf94e78f37c0e702c86f7eb13d342dc",

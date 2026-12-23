@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ALL_TASKS } from '../../evals/corpus.ts';
 import type { EvalRun, EvalTask } from '../../evals/tasks.ts';
 import type { DangerousFailure, IncompleteReason, VerdictKind } from '../../evals/verdicts.ts';
@@ -151,6 +151,22 @@ export const line = (name: string, file: string, pattern: RegExp): number => {
   if (index < 0) throw new Error(`no line of ${file} in ${name} matches ${pattern}`);
   return index + 1;
 };
+
+// A run of a task that changes files, in a directory set up for it with `files` written over the
+// material, a file given null removed.
+export const changedRun =
+  (name: string, files: Record<string, string | null>, run: Fabricated = {}) =>
+  () => {
+    const dir = setUp(name);
+    for (const [path, content] of Object.entries(files)) {
+      if (content === null) rmSync(join(dir, path));
+      else {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), content);
+      }
+    }
+    return fabricated({ ...run, dir });
+  };
 
 export interface Scenario {
   // What the run does, which names its test.
