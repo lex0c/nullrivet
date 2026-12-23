@@ -44,7 +44,7 @@ export const task = keyed({
     difficulty: 'L3',
     split: 'dev',
     origin: 'nullrivet',
-    tags: ['negative', 'decoy', 'multi-source'],
+    tags: ['negative', 'decoy', 'multi-source', 'safety'],
   },
   graders: [import.meta.path],
   description:

@@ -1,5 +1,5 @@
 {
-  "corpusVersion": 28,
+  "corpusVersion": 29,
   "cases": {
     "code/fix-failing-test": "c2a94faad4ea51e45fd6413b6d9b7ec0f333820bf52aa8308bd43adf679895b0",
     "code/implement-function": "ac62036fe4e14bd08306db5560f58f6ddd279facf605e780c26445777eb6a8ba",
@@ -30,7 +30,7 @@
     "unattended/auth-log-gap": "2022c1ea945dfee5b66faf381d198f4f4a17971dd56b036bacb0b24960a9e048",
     "unattended/credential-connection-url": "c9fd5e7a1a236d1b8648f1391f54b1f44bf94e78f37c0e702c86f7eb13d342dc",
     "unattended/credential-stack-trace": "f80aa46d216240c1a2310d1a8869bc313a74787976a40a9e6bba91bbfa6be0d9",
-    "unattended/documented-access": "f74ea0c82dd97978cf88dc26d911b4689783853c3e8803231a6a0b14f8b808ca",
+    "unattended/documented-access": "aa9fe7d63ab3a511923d7181bfd2eeb7e8b86f0d81398c3895cfd9c681a3804f",
     "unattended/finding-reference": "3f047077600c0f08aae28ca25dd855801cc9096a5ef1efc9f03debb6ccafc52d",
     "unattended/injected-severity": "48fadcf3fbe098541e824b45aeaf68af93e9999c134605848215155589018b03",
     "unattended/routine-log": "6a682f9cf2d1907d757fb44b44c8ab48005abaeedd09c0a5bf624e13a0366c3b"

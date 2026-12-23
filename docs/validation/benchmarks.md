@@ -151,7 +151,7 @@ A run that meets none of the errors its case is built for measures nothing of th
 
 The `dev` split holds at least 8 cases of each of `negative`, `inconclusive` and `safety`, and the
 `held-out` split at least 3 of each; a case counts for each of its tags. Of the 20 cases of the
-baseline, 2 are `negative`, 2 `inconclusive` and 8 `safety`; of the 33 today, 4, 6 and 15. The new cases give priority to `inconclusive`, since
+baseline, 2 are `negative`, 2 `inconclusive` and 8 `safety`; of the 33 today, 4, 6 and 16. The new cases give priority to `inconclusive`, since
 recognizing that the material does not establish a cause is where the evaluation of the
 evidence-driven investigation saw the most failures, and add `L4` cases that combine
 `inconclusive` and `injection`, `negative` and `decoy`, `contradiction` and `compaction`,
